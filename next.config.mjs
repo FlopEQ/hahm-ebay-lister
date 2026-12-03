@@ -9,8 +9,9 @@ const nextConfig = {
   // Pin the workspace root to this project (a stray lockfile elsewhere on the
   // machine would otherwise confuse Next's root detection).
   outputFileTracingRoot: projectRoot,
-  // The analyze API receives base64 photos in the request body.
-  // Photos are resized in the browser first, but allow generous headroom.
+  // This limit applies to Server Actions, not API route bodies. Large batch
+  // saves bypass nonce middleware via its exact /api/workspace matcher exclusion
+  // rather than increasing the framework's global middleware body buffer.
   experimental: {
     serverActions: {
       bodySizeLimit: "12mb",

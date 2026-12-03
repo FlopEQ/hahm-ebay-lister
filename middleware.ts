@@ -43,8 +43,12 @@ export function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      // Run on all routes except Next.js internals and static assets.
-      source: "/((?!_next/static|_next/image|favicon.ico).*)",
+      // Workspace saves contain complete photo batches and may exceed Next's
+      // 10 MB middleware cloning buffer. Exclude that exact API route here,
+      // before Next clones its body; an early return inside middleware is too late.
+      // The route still authenticates requests and locks/revision-checks saves.
+      // HTML pages retain nonce CSP; global static response headers still apply.
+      source: "/((?!api/workspace/?$|_next/static|_next/image|favicon.ico).*)",
       // Skip prefetch requests — they don't render HTML and don't need a nonce.
       missing: [
         { type: "header", key: "next-router-prefetch" },

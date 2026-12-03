@@ -221,3 +221,34 @@ unattributed legacy inventory; the app will not guess which seller owned it.
 The staged-offers panel now reads additional pages. Very large result sets or
 interrupted later pages show an explicit partial-results notice and Load more,
 instead of claiming no drafts exist. Listing/publishing protections are unchanged.
+
+## Large workspace saves: version 2026.12.02.2 (1.1.2)
+
+This release fixes the repeated "Request body exceeded 10MB for /api/workspace"
+warning and truncated batch-save requests. The workspace API is excluded from
+HTML nonce middleware at the matcher, so Next.js does not clone its request body
+through the middleware's default 10 MiB buffer. Increasing the Server Actions
+bodySizeLimit would not fix this separate Route Handler request path.
+
+The workspace route still checks APP_SECRET and its authenticated request limit
+before reading JSON. Revision conflicts, storage locking, interrupted-save
+recovery, atomic writes, and photo retention are unchanged. HTML pages still get
+fresh nonce-based CSP; global security headers also remain on workspace JSON.
+Publishing protections and Secure eBay cookies are unchanged.
+
+The repeatable production regression runs against a real next start server in
+isolated storage. This release saved/reloaded a 40-photo batch of 15.75 MiB,
+including exact photo/listing/receipt integrity after a server restart.
+Run it after building with npm run test:workspace-large. It also checks access
+control, stale-save rejection, malformed-request protection, retained security
+headers, and absence of the middleware truncation warning. CI runs this check
+after the production build on both Windows and Linux.
+
+For installation, retain your environment settings and entire data directory,
+run npm ci and npm run build, restart, then refresh all browser tabs. Confirm
+Version 2026.12.02.2 appears. No configured memory limit has been raised globally.
+Hosting providers, reverse proxies, and tunnels can impose their own independent
+request-size limits; this source change cannot override a provider's hard limit.
+
+This fix is scoped to workspace body size. It does not claim to diagnose or fix
+unrelated invalid Server Reference ID requests shown in older server logs.

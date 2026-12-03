@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 afterEach(() => {vi.unstubAllEnvs();});
 async function configured(production = true) {
   vi.resetModules();vi.stubEnv("NODE_ENV",production ? "production" : "development");vi.stubEnv("VERCEL_ENV",production ? "production" : "development");
@@ -32,11 +33,25 @@ describe("Next.js middleware script nonces", () => {
   });
   it("retains static asset exclusions and prefetch exclusions",async () => {
     const {config} = await configured();
-    expect(config.matcher).toEqual([{source:"/((?!_next/static|_next/image|favicon.ico).*)",missing:[
+    expect(config.matcher).toEqual([{source:"/((?!api/workspace/?$|_next/static|_next/image|favicon.ico).*)",missing:[
       {type:"header",key:"next-router-prefetch"},{type:"header",key:"purpose",value:"prefetch"},
     ]}]);
-    const match = new RegExp(`^${config.matcher[0].source}$`);
-    expect(match.test("/")).toBe(true);expect(match.test("/api/analyze")).toBe(true);
-    for (const url of ["/_next/static/chunk.js","/_next/image?url=a","/favicon.ico"]) expect(match.test(url)).toBe(false);
+    const match = (url:string, headers?:Record<string,string>) => unstable_doesMiddlewareMatch({config,url,headers});
+    expect(match("/")).toBe(true);expect(match("/api/analyze")).toBe(true);
+    for (const url of ["/_next/static/chunk.js","/_next/image?url=a","/favicon.ico"]) expect(match(url)).toBe(false);
+    expect(match("/",{"next-router-prefetch":"1"})).toBe(false);
+    expect(match("/",{purpose:"prefetch"})).toBe(false);
+  });
+  it("excludes the exact workspace save route before middleware body cloning",async () => {
+    const {config} = await configured();
+    for (const url of ["/api/workspace","/api/workspace/","/api/workspace?request=save","https://example.test/api/workspace?request=save"]) {
+      expect(unstable_doesMiddlewareMatch({config,url}),url).toBe(false);
+    }
+  });
+  it("keeps nonce middleware on HTML and similarly named routes",async () => {
+    const {config} = await configured();
+    for (const url of ["/","/privacy","/api/workspace-other","/api/workspaces","/api/workspace/other","/api/ebay/publish","/api/ebay/upload-photos"]) {
+      expect(unstable_doesMiddlewareMatch({config,url}),url).toBe(true);
+    }
   });
 });

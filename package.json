@@ -1,6 +1,6 @@
 {
   "name": "ebay-lister-web",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "description": "Friendly web app that turns item photos into ready-to-post eBay listings using AI.",
   "license": "SEE LICENSE IN LICENSE",
@@ -10,7 +10,8 @@
     "start": "next start -p 3001",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:workspace-large": "node scripts/test-large-workspace.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.132.1",
