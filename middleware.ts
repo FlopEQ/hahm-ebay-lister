@@ -20,7 +20,7 @@ export function middleware(request: NextRequest) {
     "style-src 'self' 'unsafe-inline'",
     // blob:/data: for in-browser photo resizing previews
     "img-src 'self' data: blob: https://i.ebayimg.com",
-    `connect-src 'self'${process.env.SUPABASE_URL ? " " + new URL(process.env.SUPABASE_URL).origin : ""}`,
+    "connect-src 'self'",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'self'",
@@ -30,6 +30,7 @@ export function middleware(request: NextRequest) {
   // the inline <script> tags it generates during SSR (hydration, RSC payload).
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
 
   const response = NextResponse.next({
     request: { headers: requestHeaders },
@@ -42,8 +43,12 @@ export function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      // Run on all routes except Next.js internals and static assets.
-      source: "/((?!_next/static|_next/image|favicon.ico).*)",
+      // Workspace saves contain complete photo batches and may exceed Next's
+      // 10 MB middleware cloning buffer. Exclude that exact API route here,
+      // before Next clones its body; an early return inside middleware is too late.
+      // The route still authenticates requests and locks/revision-checks saves.
+      // HTML pages retain nonce CSP; global static response headers still apply.
+      source: "/((?!api/workspace/?$|_next/static|_next/image|favicon.ico).*)",
       // Skip prefetch requests — they don't render HTML and don't need a nonce.
       missing: [
         { type: "header", key: "next-router-prefetch" },

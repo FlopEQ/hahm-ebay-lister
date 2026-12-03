@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { clearAccountOptions } from "@/lib/account-options-client";
 import { apiPost } from "@/lib/api-client";
+import { ebayConnectionNeedsHttps, EBAY_HTTPS_GUIDANCE } from "@/lib/ebay/connection-origin";
 
 interface Status {
   configured: boolean;
@@ -11,36 +11,38 @@ interface Status {
 
 export function EbayConnect() {
   const [status, setStatus] = useState<Status | null>(null);
-  const [notice, setNotice] = useState<{ ok: boolean; msg: string } | null>(
-    null,
-  );
+  const [notice, setNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [authorizeUrl, setAuthorizeUrl] = useState("");
   const [pasteValue, setPasteValue] = useState("");
+  const [needsHttps, setNeedsHttps] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const r = await fetch("/api/ebay/status", { cache: "no-store" });
-      setStatus((await r.json()) as Status);
+      if (!r.ok) throw new Error("Could not check the eBay connection.");
+      const current = (await r.json()) as Status;
+      setStatus(current);
+      return current;
     } catch {
       setStatus({ configured: false, connected: false });
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
+    setNeedsHttps(ebayConnectionNeedsHttps(window.location));
     // Surface the result of an OAuth round-trip (?ebay=connected|declined|error).
     const params = new URLSearchParams(window.location.search);
     const e = params.get("ebay");
-    if (e === "connected")
-      setNotice({ ok: true, msg: "eBay account connected!" });
-    else if (e === "declined")
+    void refresh().then(current => {
+      if (e === "connected") setNotice(current?.connected
+        ? { ok: true, msg: "eBay account connected!" }
+        : { ok: false, msg: "eBay authorization finished, but this browser could not retain the connection. Open the app at its HTTPS address and connect again." });
+    });
+    if (e === "declined")
       setNotice({ ok: false, msg: "eBay connection was declined." });
     else if (e === "error")
-      setNotice({
-        ok: false,
-        msg: params.get("msg") || "eBay connection failed.",
-      });
+      setNotice({ ok: false, msg: params.get("msg") || "eBay connection failed." });
     if (e) window.history.replaceState({}, "", window.location.pathname);
   }, [refresh]);
 
@@ -48,8 +50,6 @@ export function EbayConnect() {
     setBusy(true);
     try {
       await apiPost("/api/ebay/disconnect", {});
-      clearAccountOptions();
-      window.dispatchEvent(new Event("ebay-connection-changed"));
       await refresh();
       setNotice({ ok: true, msg: "Disconnected from eBay." });
     } finally {
@@ -58,18 +58,17 @@ export function EbayConnect() {
   };
 
   const startConnect = async () => {
+    if (ebayConnectionNeedsHttps(window.location)) {
+      setNotice({ ok: false, msg: EBAY_HTTPS_GUIDANCE });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
       const r = await apiPost("/api/ebay/auth", {});
-      const data = (await r.json()) as {
-        ok: boolean;
-        url?: string;
-        error?: string;
-      };
-      if (!data.ok || !data.url)
-        throw new Error(data.error || "Couldn't start eBay authorization.");
-      setAuthorizeUrl(data.url);
+      const data = (await r.json()) as { ok: boolean; url?: string; error?: string };
+      if (!data.ok || !data.url) throw new Error(data.error || "Couldn't start eBay authorization.");
+      window.open(data.url, "_blank", "noopener,noreferrer");
     } catch (e) {
       setNotice({ ok: false, msg: (e as Error).message });
     } finally {
@@ -78,6 +77,10 @@ export function EbayConnect() {
   };
 
   const finishConnect = async () => {
+    if (ebayConnectionNeedsHttps(window.location)) {
+      setNotice({ ok: false, msg: EBAY_HTTPS_GUIDANCE });
+      return;
+    }
     if (!pasteValue.trim()) return;
     setBusy(true);
     setNotice(null);
@@ -86,9 +89,8 @@ export function EbayConnect() {
       const data = (await r.json()) as { ok: boolean; error?: string };
       if (!data.ok) throw new Error(data.error || "Couldn't connect.");
       setPasteValue("");
-      clearAccountOptions();
-      window.dispatchEvent(new Event("ebay-connection-changed"));
-      await refresh();
+      const current = await refresh();
+      if (!current?.connected) throw new Error("eBay authorization finished, but this browser could not retain the connection. Open the app at its HTTPS address and connect again.");
       setNotice({ ok: true, msg: "eBay account connected!" });
     } catch (e) {
       setNotice({ ok: false, msg: (e as Error).message });
@@ -125,15 +127,10 @@ export function EbayConnect() {
             type="button"
             className="btn-ghost"
             onClick={startConnect}
-            disabled={busy}
+            disabled={busy || needsHttps}
           >
             Open eBay ↗
           </button>
-          {authorizeUrl && (
-            <a href={authorizeUrl} target="_blank" rel="noopener noreferrer">
-              Continue to eBay ↗
-            </a>
-          )}
           <div className="ebay-paste">
             <label htmlFor="ebay-paste">
               <strong>Step 2:</strong> after you click <em>Agree</em>, copy the
@@ -151,7 +148,7 @@ export function EbayConnect() {
                 type="button"
                 className="btn-ghost"
                 onClick={finishConnect}
-                disabled={busy || !pasteValue.trim()}
+                disabled={busy || needsHttps || !pasteValue.trim()}
               >
                 {busy ? "Connecting…" : "Finish connecting"}
               </button>
@@ -159,6 +156,7 @@ export function EbayConnect() {
           </div>
         </>
       )}
+      {needsHttps && <span className="ebay-notice err">{EBAY_HTTPS_GUIDANCE}</span>}
       {notice && (
         <span className={`ebay-notice${notice.ok ? "" : " err"}`}>
           {notice.msg}
