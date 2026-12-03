@@ -183,3 +183,41 @@ Authenticated workspace and upload requests have separate batch-sized rate
 limits; failed authentication stays restricted. A rate-limited response includes
 Retry-After guidance. The application never automatically repeats publishing or
 photo-creation writes in response to a rate limit.
+
+## Listing and draft update: version 2026.12.02.1 (1.1.1)
+
+Install the full release, retaining your environment settings and complete data
+folder. Run npm ci, npm run build, and restart the server; refresh all browser
+tabs. Confirm Version 2026.12.02.1 appears in the app.
+
+Both AI providers now validate listing JSON and field types before accepting a
+result. Malformed listings return a controlled review error with usage retained
+and no automatic paid retry. Older saved scalar fields are made editable, with
+warnings identifying fields that need verification. Invalid nested values are
+left blank for repair; condition selection remains under seller review.
+
+Valid ISBN-10 values ending in X are preserved, including lowercase x and labeled
+or hyphenated input. Cleanup checks the entire identifier and its checksum;
+invalid text remains visible for correction rather than becoming a different
+number. A warning flags invalid ISBN values, and invalid identifiers are omitted
+from eBay's dedicated product identifier fields.
+
+Stage again rechecks the actual eBay draft under the SKU lock instead of replaying
+an old successful staging result. Confirmed missing drafts may be recreated;
+unrelated inventory and uncertain lookups still stop the operation. Successful
+publication receipts remain idempotent and never cause another publish POST.
+
+Draft ownership now uses eBay's immutable authenticated seller identifier, hashed
+before storage, rather than an encrypted browser cookie. A read-only GetUser call
+uses the existing generic OAuth permission; it does not change listings or add a
+new consent scope. Identity verification failures stop saving before inventory
+writes. A still-valid old connection is verified and bound before reconnection
+replaces it. Verified legacy cookie aliases allow exact ownership/receipt matches
+to migrate safely. Aliases contain hashes only; no user names or access/refresh
+tokens are saved. Back up ebay-seller-scopes along with the full data directory.
+Previously discarded/unverifiable old cookies cannot safely authorize adoption of
+unattributed legacy inventory; the app will not guess which seller owned it.
+
+The staged-offers panel now reads additional pages. Very large result sets or
+interrupted later pages show an explicit partial-results notice and Load more,
+instead of claiming no drafts exist. Listing/publishing protections are unchanged.

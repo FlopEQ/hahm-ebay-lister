@@ -1,3 +1,6 @@
+import { validIsbn } from "@/lib/ebay/identifiers";
+import { cleanIsbnValue } from "@/lib/listingCleanup";
+import { isPlaceholderValue } from "@/lib/ebay/aspects";
 import { SIZE_REQUIRED_CATEGORIES } from "@/lib/categories";
 import { ebayPhotoIds } from "@/lib/photoSelection";
 import type { EbayPolicyOptions, ItemGroup, ListingValidation, ValidationIssue } from "@/lib/types";
@@ -49,6 +52,10 @@ export function validateListing(
     if (SIZE_REQUIRED_CATEGORIES.has(listing.category ?? "") && !listing.size?.trim()) {
       issues.push(issue("error", "Required apparel size is missing."));
     }
+    const isbn=Object.entries(listing.item_specifics ?? {}).find(([key])=>key.trim().toLowerCase()==="isbn")?.[1];
+    if (typeof isbn === "string" && isbn.trim() && !isPlaceholderValue(isbn) &&
+        !/^does\s+not\s+apply$/i.test(isbn.trim()) && !validIsbn(cleanIsbnValue(isbn)))
+      issues.push(issue("warning", "ISBN is invalid. Check its digits and check digit before posting."));
     if (Object.values(listing.item_specifics ?? {}).filter((v) => String(v || "").trim()).length < 3) {
       issues.push(issue("warning", "Item specifics look thin."));
     }

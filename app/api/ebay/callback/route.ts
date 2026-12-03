@@ -1,3 +1,4 @@
+import { sellerContext, preservePreviousSeller } from "@/lib/ebay/seller-context";
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimitRequest } from "@/lib/api-guard";
 import { exchangeCode } from "@/lib/ebay/oauth";
@@ -10,6 +11,7 @@ import {
 } from "@/lib/ebay/session";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 function appUrl(req: NextRequest, path: string): URL {
   // Prefer an explicit APP_URL; otherwise derive from the request.
@@ -36,6 +38,8 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    // Bind a still-valid previous connection before its cookie is replaced.
+    await preservePreviousSeller(req.cookies.get(EBAY_COOKIE)?.value);
     const token = await exchangeCode(code);
     if (!token.refresh_token) {
       throw new Error("eBay did not return a refresh token.");
@@ -43,6 +47,7 @@ export async function GET(req: NextRequest) {
     const sealed = await sealConnection(
       connectionFromToken(token.refresh_token, token.refresh_token_expires_in)
     );
+    await sellerContext(token.access_token,sealed);
     const res = NextResponse.redirect(appUrl(req, "/?ebay=connected"));
     res.cookies.set(EBAY_COOKIE, sealed, {
       httpOnly: true,

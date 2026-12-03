@@ -21,8 +21,9 @@ import { toImageBlock, toOpenAIImagePart, type ImageBlock } from "@/lib/images";
 import { optimizeTitle } from "@/lib/titleOptimizer";
 import { applyPriceMarkup, priceMarkupPercent } from "@/lib/pricing";
 import { resolveProviderModel } from "@/lib/models";
+import { ListingShapeError, validateModelListing } from "@/lib/listing-shape";
 import { cleanListingIdentifiers } from "@/lib/listingCleanup";
-import type { AnalyzeRequestBody, ListingResult } from "@/lib/types";
+import type { AnalyzeRequestBody } from "@/lib/types";
 import { CLAUDE_ANALYSIS_MODEL, CLAUDE_ROUTER_MODEL } from "@/lib/claude-models";
 import { measuredMessage, withAiUsageResponse, AiOutputError, AiConfigurationError } from "@/lib/ai-meter";
 
@@ -210,10 +211,9 @@ async function handlePOST(req: NextRequest) {
         break;
       }
       try {
-        const listing =
+        const rawListing =
           provider === "openai"
-            ? cleanListingIdentifiers(
-                await openAIJson<ListingResult>({
+            ? await openAIJson<unknown>({
                   client: client as OpenAI,
                   model: analysisModel,
                   maxTokens: 3000,
@@ -228,9 +228,7 @@ async function handlePOST(req: NextRequest) {
                   timeout: Math.min(ANALYSIS_CALL_TIMEOUT_MS, remaining),
                   maxRetries: 0,
                 })
-              )
-            : cleanListingIdentifiers(
-                parseModelJson<ListingResult>(
+            : parseModelJson<unknown>(
                   firstText(
                     await measuredMessage("listing", client as Anthropic,
                       {
@@ -261,8 +259,8 @@ async function handlePOST(req: NextRequest) {
                       { timeout: Math.min(ANALYSIS_CALL_TIMEOUT_MS, remaining), maxRetries: 0 }
                     )
                   )
-                )
-              );
+                );
+        const listing = cleanListingIdentifiers(validateModelListing(rawListing));
         listing.item_profile = profile;
         // Deterministic title cleanup happens HERE, before the seller reviews —
         // the title on the card is exactly the title that publishes.
@@ -275,7 +273,9 @@ async function handlePOST(req: NextRequest) {
         );
         return NextResponse.json({ ok: true, listing });
       } catch (err) {
-        if (err instanceof AiOutputError || err instanceof AiConfigurationError) throw err;
+        if (err instanceof SyntaxError || (err instanceof Error && err.message === "Model did not return valid JSON."))
+          throw new ListingShapeError("JSON");
+        if (err instanceof AiOutputError || err instanceof AiConfigurationError || err instanceof ListingShapeError) throw err;
         const fatal = provider === "openai" ? openAIAuthError(err) : anthropicAuthError(err);
         if (fatal) throw fatal; // auth/billing won't fix itself on retry
         lastErr = err;
@@ -288,7 +288,7 @@ async function handlePOST(req: NextRequest) {
     }
     throw lastErr;
   } catch (e) {
-    if (e instanceof AiOutputError || e instanceof AiConfigurationError)
+    if (e instanceof AiOutputError || e instanceof AiConfigurationError || e instanceof ListingShapeError)
       return NextResponse.json({ ok: false, error: e.message }, { status: e instanceof AiConfigurationError ? e.status : 422 });
     if (e instanceof AnthropicAuthError) {
       console.error("[analyze] auth/billing failure:", e.message);

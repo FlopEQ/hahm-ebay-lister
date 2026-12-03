@@ -1,3 +1,4 @@
+import { sellerContext, preservePreviousSeller } from "@/lib/ebay/seller-context";
 import { NextRequest, NextResponse } from "next/server";
 import { exchangeCode } from "@/lib/ebay/oauth";
 import { guardApiRequest } from "@/lib/api-guard";
@@ -9,6 +10,7 @@ import {
 } from "@/lib/ebay/session";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 // Manual connect: the user pastes the URL (or code) from eBay's success page.
 // Mirrors the Python script's copy-the-redirect-URL flow, which is immune to
@@ -52,6 +54,8 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    // Bind a still-valid previous connection before its cookie is replaced.
+    await preservePreviousSeller(req.cookies.get(EBAY_COOKIE)?.value);
     const token = await exchangeCode(code);
     if (!token.refresh_token) {
       throw new Error("eBay didn't return a refresh token (the code may have expired — try again).");
@@ -59,6 +63,7 @@ export async function POST(req: NextRequest) {
     const sealed = await sealConnection(
       connectionFromToken(token.refresh_token, token.refresh_token_expires_in)
     );
+    await sellerContext(token.access_token,sealed);
     const res = NextResponse.json({ ok: true });
     res.cookies.set(EBAY_COOKIE, sealed, {
       httpOnly: true,

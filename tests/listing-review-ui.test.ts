@@ -7,6 +7,7 @@ import ts from "typescript";
 import * as categories from "@/lib/categories";
 import * as labelPrint from "@/lib/labelPrint";
 import * as photoSelection from "@/lib/photoSelection";
+import * as listingShape from "@/lib/listing-shape";
 import * as modelPreferences from "@/lib/model-preferences";
 import type { EbayPolicyOptions, ItemGroup } from "@/lib/types";
 
@@ -19,7 +20,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: {
 const modules: Record<string, unknown> = {
   react: React, "@/lib/categories": categories,
   "@/lib/labelPrint": labelPrint, "@/lib/photoSelection": photoSelection,
-  "@/lib/model-preferences": modelPreferences,
+  "@/lib/model-preferences": modelPreferences, "@/lib/listing-shape": listingShape,
 };
 const componentModule = { exports: {} as typeof import("@/app/ListingCard") };
 new Function("require", "module", "exports", "React", compiled)(
@@ -64,6 +65,17 @@ function element(html: string, tag: string, id: string): string {
 }
 
 describe("prepared listing review", () => {
+  it("keeps malformed legacy specifics editable with a visible review warning", () => {
+    const group=preparedGroup();
+    group.listing!.item_specifics={Author:123,Brand:{nested:"unsupported"}} as unknown as Record<string,string>;
+    const html=render(group);
+    expect(html).toContain("Some saved listing values need review");
+    expect(html).toMatch(/aria-label="Author value"[^>]*value="123"/);
+    expect(html).toMatch(/aria-label="Brand value"[^>]*value=""/);
+    expect(html).not.toContain("[object Object]");
+    expect(group.listing!.item_specifics.Author).toBe(123);
+    expect(group.listing!.ebay_condition).toBe("USED_GOOD");
+  });
   it("visibly preselects the three preferred policies while preserving per-listing overrides", () => {
     const policies: EbayPolicyOptions = {
       fulfillmentPolicies:[{id:"media",name:"Free - Media Mail"},{id:"other",name:"Paid Shipping"}],

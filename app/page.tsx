@@ -6,6 +6,7 @@ import { addAiUsage, formatAiCost, getAnalysisModel, getSortModel, unreportedAiU
 import { resizeImage } from "@/lib/resize";
 import { ebayPhotoIds, MAX_EBAY_PHOTOS } from "@/lib/photoSelection";
 import { fingerprint } from "@/lib/fingerprint";
+import { normalizeSavedGroupListings } from "@/lib/saved-listing-review";
 import { applyMarketCheck } from "@/lib/market-check";
 import { WorkspaceClient, type WorkspaceProblem } from "@/lib/workspace-client";
 import { APP_VERSION } from "@/lib/version";
@@ -209,7 +210,7 @@ export default function Home() {
     setBinPrefix(record.workspace.binPrefix);
     setBatchCategory(record.workspace.batchCategory ?? "other");
     setStep(record.workspace.step);
-    setGroups(safeWorkspaceGroups(record.workspace.groups));
+    setGroups(normalizeSavedGroupListings(safeWorkspaceGroups(record.workspace.groups)));
     aiUsageRef.current = record.workspace.aiUsage;
     setAiUsage(record.workspace.aiUsage);
     setOrphanIds(record.workspace.orphanIds);

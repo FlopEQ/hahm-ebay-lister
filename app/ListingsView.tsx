@@ -75,18 +75,31 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const [complete, setComplete] = useState(false);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (offset = 0, append = false) => {
     if (!ebayConnected) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await apiPost("/api/ebay/staged-offers", { action: "list" });
-      const data = (await readJson(res)) as { ok?: boolean; offers?: StagedOffer[]; error?: string };
+      const res = await apiPost("/api/ebay/staged-offers", { action: "list", offset });
+      const data = (await readJson(res)) as { ok?: boolean; offers?: StagedOffer[]; complete?: boolean;
+        nextOffset?: number; warning?: string; error?: string };
       if (!data.ok) throw new Error(data.error || "Could not load staged offers.");
-      setOffers(data.offers ?? []);
+      if (!Array.isArray(data.offers)) throw new Error("The staged-offer results could not be read. Retry loading them.");
+      setOffers(previous => append
+        ? [...new Map([...previous,...data.offers!].map(offer => [offer.offerId,offer])).values()]
+        : data.offers!);
+      setComplete(data.complete === true);
+      setWarning(data.warning || null);
+      setNextOffset(data.complete === true ? null :
+        Number.isSafeInteger(data.nextOffset) && data.nextOffset! >= 0 ? data.nextOffset! : offset);
     } catch (e) {
       setError((e as Error).message);
+      setComplete(false); setNextOffset(offset);
+      setWarning("The list is incomplete. Previously loaded offers have been kept; retry loading to continue.");
     } finally {
       setLoading(false);
     }
@@ -117,16 +130,21 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
     <details className="manager-panel">
       <summary>
         Staged eBay offers
-        <span>{loading ? "Loading..." : `${offers.length} waiting`}</span>
+        <span>{loading ? "Loading..." : `${offers.length} waiting${complete ? "" : " · partial list"}`}</span>
       </summary>
       <div className="manager-actions">
-        <button type="button" className="btn-ghost" onClick={() => void refresh()} disabled={loading}>
+        <button type="button" className="btn-ghost" onClick={() => void refresh()} disabled={loading || busyId !== null}>
           Refresh
         </button>
+        {nextOffset !== null && <button type="button" className="btn-ghost"
+          onClick={() => void refresh(nextOffset,true)} disabled={loading || busyId !== null}>
+          Load more
+        </button>}
       </div>
       {error && <p className="post-result err">{error}</p>}
+      {warning && <p className="field-hint">{warning}</p>}
       {offers.length === 0 ? (
-        <p className="manager-empty">No staged offers found.</p>
+        <p className="manager-empty">{complete ? "No staged offers found." : "No staged offers in the results loaded so far."}</p>
       ) : (
         <div className="bulk-table-wrap">
           <table className="bulk-table">
@@ -155,7 +173,7 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
                       <button
                         type="button"
                         className="btn-ghost"
-                        disabled={busyId === offer.offerId}
+                        disabled={busyId !== null || loading}
                         onClick={() => void runAction("publish", offer.offerId)}
                       >
                         Publish
@@ -163,7 +181,7 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
                       <button
                         type="button"
                         className="btn-ghost danger"
-                        disabled={busyId === offer.offerId}
+                        disabled={busyId !== null || loading}
                         onClick={() => void runAction("delete", offer.offerId)}
                       >
                         Delete

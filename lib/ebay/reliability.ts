@@ -63,11 +63,17 @@ export function validatePublishInput(raw: unknown): asserts raw is PublishInput 
 function operationDir() {
   return path.join(process.env.WORKSPACE_DATA_DIR || path.join(process.cwd(), "data"), "ebay-operations");
 }
-function scopeKey(input: PublishInput) {
-  return createHash("sha256").update(`${input.accountScope || "local"}:${input.sku}`).digest("hex");
+function scopeKey(input: PublishInput, accountScope = input.accountScope || "local") {
+  return createHash("sha256").update(`${accountScope}:${input.sku}`).digest("hex");
 }
-function operationFile(input: PublishInput, publish: boolean) {
-  const key = createHash("sha256").update(`${scopeKey(input)}:${input.requestId}:${publish}`).digest("hex");
+function verifiedLegacyScopes(input: PublishInput): string[] {
+  // Only server-verified cookie hashes are eligible; never scan other sellers
+  // or adopt the unscoped local-development ownership namespace.
+  return [...new Set((input.legacyAccountScopes || [])
+    .filter(scope => typeof scope === "string" && /^[a-f0-9]{64}$/.test(scope) && scope !== input.accountScope))];
+}
+function operationFile(input: PublishInput, publish: boolean, accountScope?: string) {
+  const key = createHash("sha256").update(`${scopeKey(input,accountScope)}:${input.requestId}:${publish}`).digest("hex");
   return path.join(operationDir(),`${key}.json`);
 }
 function operationFingerprint(input: PublishInput, publish: boolean) {
@@ -82,13 +88,23 @@ function inventoryIdentity(product: any): string {
   return JSON.stringify({ title:product?.title, description:product?.description, imageUrls:product?.imageUrls });
 }
 export async function ownsInventory(input: PublishInput, product: unknown): Promise<boolean> {
-  try {
-    const saved = JSON.parse(await readFile(path.join(operationDir(),`${scopeKey(input)}.inventory.json`),"utf8"));
-    return saved.identity === inventoryIdentity(product);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
+  const identity = inventoryIdentity(product);
+  for (const scope of [input.accountScope || "local", ...verifiedLegacyScopes(input)]) {
+    try {
+      const saved = JSON.parse(await readFile(path.join(operationDir(),`${scopeKey(input,scope)}.inventory.json`),"utf8"));
+      // The stable receipt is authoritative when present. An older alias must
+      // not revive ownership for a draft replaced under the stable identity.
+      if (saved.identity !== identity) {
+        if (scope === (input.accountScope || "local")) return false;
+        continue;
+      }
+      if (scope !== (input.accountScope || "local")) await recordInventory(input,product);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
+  return false;
 }
 export async function recordInventory(input: PublishInput, product: unknown): Promise<void> {
   const file = path.join(operationDir(),`${scopeKey(input)}.inventory.json`);
@@ -104,13 +120,21 @@ export async function withPublishOperation(
   const fingerprint = operationFingerprint(input,publish);
   const file = operationFile(input,publish);
   delete input.reconcileOfferId;
-  try {
-    const receipt = JSON.parse(await readFile(file, "utf8"));
-    if (receipt.fingerprint !== fingerprint) throw new Error("This attempt ID was used for different listing data. Start a new save attempt.");
-    if (receipt.result?.success) return receipt.result;
-    if (typeof receipt.pendingOfferId === "string") input.reconcileOfferId = receipt.pendingOfferId;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  // Routes populate aliases only after verifying the current eBay seller.
+  // Successful pre-upgrade publications remain idempotent across migration.
+  for (const scope of [input.accountScope || "local", ...verifiedLegacyScopes(input)]) {
+    try {
+      const receipt = JSON.parse(await readFile(operationFile(input,publish,scope), "utf8"));
+      if (receipt.fingerprint !== fingerprint) throw new Error("This attempt ID was used for different listing data. Start a new save attempt.");
+      // A publication receipt is a durable confirmed outcome. A staged draft is
+      // mutable on eBay: it may have been deleted, edited or published elsewhere.
+      // Re-enter the SKU-locked staging path to validate current remote state.
+      if (publish && receipt.result?.success) return receipt.result;
+      if (typeof receipt.pendingOfferId === "string") input.reconcileOfferId = receipt.pendingOfferId;
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
   return withSkuLock(input.sku,async () => {
     const result = await run();

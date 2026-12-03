@@ -901,6 +901,8 @@ export interface PublishInput {
   expectedPhotoCount?: number;
   requestId?: string;
   accountScope?: string;
+  // Verified server-only aliases for this seller's pre-upgrade cookie scopes.
+  legacyAccountScopes?: string[];
   // Set only from the server's interrupted-operation receipt.
   reconcileOfferId?: string;
   review?: { categoryId: string; expiresAt: number; signature: string };
@@ -955,16 +957,70 @@ function offerToStagedOffer(raw: any): StagedOffer {
   };
 }
 
-export async function listStagedOffers(accessToken: string): Promise<StagedOffer[]> {
-  const r = await ebayRequest(
-    accessToken,
-    "GET",
-    `${EBAY_INV_BASE}/offer?marketplace_id=${EBAY_MARKETPLACE_ID}&limit=200`
-  );
-  if (!r.ok) throw new Error(publishErrorMessage("Could not load staged offers", r));
-  return (r.json?.offers ?? [])
-    .map(offerToStagedOffer)
-    .filter((o: StagedOffer) => o.offerId && o.status.toUpperCase() !== "PUBLISHED");
+export interface StagedOffersPage {
+  offers: StagedOffer[];
+  complete: boolean;
+  nextOffset?: number;
+  warning?: string;
+  scanned: number;
+}
+const STAGED_PAGE_SIZE = 200;
+const STAGED_MAX_PAGES = 10;
+const STAGED_BUDGET_MS = 60_000;
+
+export async function listStagedOffers(accessToken: string, startOffset = 0): Promise<StagedOffersPage> {
+  if (!Number.isSafeInteger(startOffset) || startOffset < 0)
+    throw new Error("Invalid staged-offer page offset.");
+  return withDeadline(STAGED_BUDGET_MS, async () => {
+    const deadline = Date.now() + STAGED_BUDGET_MS;
+    const found = new Map<string, StagedOffer>();
+    let offset = startOffset, scanned = 0;
+    const result = (complete: boolean, warning?: string): StagedOffersPage => ({
+      offers: [...found.values()].filter(offer => offer.status.toUpperCase() !== "PUBLISHED"),
+      complete, scanned, ...(complete ? {} : {nextOffset:offset}), ...(warning ? {warning} : {}),
+    });
+    for (let page = 0; page < STAGED_MAX_PAGES; page++) {
+      if (Date.now() >= deadline - 100)
+        return result(false,"Only part of your offers could be checked in this request. Load more to continue.");
+      let r: EbayResp;
+      try {
+        // Never follow response.next with a bearer token. Only the numeric
+        // offset changes, and every request stays on our fixed eBay endpoint.
+        r = await ebayRequest(accessToken,"GET",`${EBAY_INV_BASE}/offer?marketplace_id=${EBAY_MARKETPLACE_ID}&limit=${STAGED_PAGE_SIZE}&offset=${offset}`);
+      } catch {
+        if (page === 0) throw new Error("Could not load staged offers. Check the connection and retry.");
+        return result(false,"A later page could not be loaded. Results shown are incomplete; load more to retry that page.");
+      }
+      if (!r.ok) {
+        if (page === 0) throw new Error(publishErrorMessage("Could not load staged offers",r));
+        return result(false,"A later page could not be loaded. Results shown are incomplete; load more to retry that page.");
+      }
+      const rows = r.json?.offers;
+      const totalRaw = r.json?.total;
+      const total = totalRaw === undefined ? undefined : Number(totalRaw);
+      if (!Array.isArray(rows) || rows.length > STAGED_PAGE_SIZE ||
+          rows.some((row:any) => !row || typeof row.offerId !== "string" || !row.offerId.trim()) ||
+          (totalRaw !== undefined &&
+            ((typeof totalRaw !== "number" && (typeof totalRaw !== "string" || !/^\d+$/.test(totalRaw))) ||
+              !Number.isSafeInteger(total) || total! < 0))) {
+        if (page === 0) throw new Error("eBay returned an unreadable staged-offer page. Retry before continuing.");
+        return result(false,"A later page was unreadable. Results shown are incomplete; load more to retry that page.");
+      }
+      const nextOffset = offset + rows.length;
+      if (!Number.isSafeInteger(nextOffset))
+        return result(false,"The next offer page could not be determined safely. Refresh the list before continuing.");
+      for (const row of rows) found.set(row.offerId,offerToStagedOffer(row));
+      scanned += rows.length;
+      const more = (total !== undefined && nextOffset < total) ||
+        (typeof r.json?.next === "string" && Boolean(r.json.next.trim())) ||
+        (total === undefined && rows.length === STAGED_PAGE_SIZE);
+      if (!more) return result(true);
+      if (!rows.length)
+        return result(false,"eBay returned an empty page while reporting more offers. Results are incomplete; load more to retry.");
+      offset = nextOffset;
+    }
+    return result(false,"More offers remain to be checked. Load more to continue.");
+  });
 }
 
 export async function deleteStagedOffer(accessToken: string, offerId: string): Promise<PublishResult> {

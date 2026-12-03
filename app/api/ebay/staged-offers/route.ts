@@ -16,15 +16,18 @@ export async function POST(req: NextRequest) {
   const denied = guardApiRequest(req);
   if (denied) return denied;
 
-  let body: { action?: Action; offerId?: string };
+  let body: { action?: Action; offerId?: string; offset?: number };
   try {
-    body = (await req.json()) as { action?: Action; offerId?: string };
+    body = (await req.json()) as { action?: Action; offerId?: string; offset?: number };
   } catch {
     return NextResponse.json({ ok: false, error: "Invalid request." }, { status: 400 });
   }
 
   if (!body || typeof body !== "object" || (body.action && !["list","publish","delete"].includes(body.action)))
     return NextResponse.json({ok:false,error:"Invalid staged-offer action."},{status:400});
+  if ((!body.action || body.action === "list") && body.offset !== undefined &&
+      (!Number.isSafeInteger(body.offset) || body.offset < 0))
+    return NextResponse.json({ok:false,error:"Invalid staged-offer page offset."},{status:400});
   let accessToken: string | null;
   try {
     accessToken = await accessTokenFromCookie(req.cookies.get(EBAY_COOKIE)?.value);
@@ -40,7 +43,7 @@ export async function POST(req: NextRequest) {
 
   try {
     if (!body.action || body.action === "list") {
-      return NextResponse.json({ ok: true, offers: await listStagedOffers(accessToken) });
+      return NextResponse.json({ ok: true, ...await listStagedOffers(accessToken,body.offset ?? 0) });
     }
     if (!body.offerId) {
       return NextResponse.json({ ok: false, error: "Missing offer ID." }, { status: 400 });

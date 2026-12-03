@@ -9,7 +9,7 @@ vi.mock("@/lib/ebay/taxonomy", () => ({
   acceptedConditionIds: vi.fn(async () => new Set([5000])),
 }));
 import { prepareListing, publishListing, publishStagedOffer, type PublishInput } from "@/lib/ebay/publish";
-import { signReview, withPublishOperation } from "@/lib/ebay/reliability";
+import { signReview, withPublishOperation, ownsInventory, recordInventory } from "@/lib/ebay/reliability";
 import { acceptedConditionIds, categoryAspects, suggestLeafCategories } from "@/lib/ebay/taxonomy";
 
 const setup = { fulfillmentPolicyId: "ful", paymentPolicyId: "pay", returnPolicyId: "ret", locationKey: "origin" };
@@ -251,12 +251,78 @@ describe("publish reconciliation", () => {
   });
 });
 describe("durable operation receipts", () => {
-  it("replays a successful receipt without repeating any eBay calls", async () => {
+  it("revalidates and restages a cached draft rather than replaying stale success", async () => {
     const draft = input();
     const result = await publishListing("token", setup, draft, { publish: false });
+    handler = (url,method) => {
+      if (url.includes("/offer?")) return response({offers:[{...staged(),offerId:"offer-1"}]});
+      if (url.endsWith("/offer/offer-1") && method === "PUT") return new Response(null,{status:204});
+      if (url.includes("/inventory_item/") && method === "GET") return stagedDependency(url)!;
+      return defaultHandler(url,method);
+    };
     const count = requests.length;
     expect(await publishListing("token", setup, draft, { publish: false })).toEqual(result);
-    expect(requests).toHaveLength(count);
+    expect(requests.length).toBeGreaterThan(count);
+    expect(requests.filter(r => r.method === "POST" && r.url.endsWith("/offer"))).toHaveLength(1);
+    expect(requests.filter(r => r.method === "PUT" && r.url.endsWith("/offer/offer-1"))).toHaveLength(1);
+    expect(requests.some(r => r.url.endsWith("/publish"))).toBe(false);
+  });
+  it("recreates a confirmed deleted draft after an explicit stage-again request", async () => {
+    const draft = input();
+    await publishListing("token",setup,draft,{publish:false});
+    handler = (url,method) => url.endsWith("/offer") && method === "POST"
+      ? response({offerId:"replacement-2"},201) : defaultHandler(url,method);
+    expect(await publishListing("token",setup,draft,{publish:false}))
+      .toMatchObject({success:true,draft:true,offerId:"replacement-2"});
+    expect(requests.filter(r => r.method === "POST" && r.url.endsWith("/offer"))).toHaveLength(2);
+    expect(requests.some(r => r.url.endsWith("/publish"))).toBe(false);
+  });
+  it("restores reviewed offer data when the existing staged offer changed remotely",async () => {
+    const draft=input();
+    await publishListing("token",setup,draft,{publish:false});
+    handler=(url,method) => {
+      if(url.includes("/offer?")) return response({offers:[{...staged(),offerId:"offer-1",pricingSummary:{price:{value:"999.00",currency:"USD"}}}]});
+      if(url.includes("/inventory_item/") && method === "GET") return stagedDependency(url)!;
+      if(url.endsWith("/offer/offer-1") && method === "PUT") return new Response(null,{status:204});
+      return defaultHandler(url,method);
+    };
+    expect(await publishListing("token",setup,draft,{publish:false})).toMatchObject({success:true,draft:true});
+    const rewritten=requests.find(r=>r.method === "PUT" && r.url.endsWith("/offer/offer-1"));
+    expect(rewritten?.body.pricingSummary.price.value).toBe("24.35");
+    expect(rewritten?.body.listingDescription).toBe(draft.listing.description);
+  });
+  it("does not reuse cached draft success when remote state cannot be verified",async () => {
+    const draft=input();
+    await publishListing("token",setup,draft,{publish:false});
+    const count=writes().length;
+    handler=(url,method)=>url.includes("/offer?") ? response({},503) : defaultHandler(url,method);
+    await expect(publishListing("token",setup,draft,{publish:false})).rejects.toThrow(/verify existing listings/i);
+    expect(writes()).toHaveLength(count);
+  });
+  it("never overwrites an unrelated inventory item under a cached draft receipt",async () => {
+    const draft=input();
+    await publishListing("token",setup,draft,{publish:false});
+    const count=writes().length;
+    handler=(url,method)=>url.includes("/inventory_item/") && method === "GET"
+      ? response({product:{title:"Another seller item",description:"Different item",imageUrls:["https://i.ebayimg.com/other.jpg"]}})
+      : defaultHandler(url,method);
+    await expect(publishListing("token",setup,draft,{publish:false})).rejects.toThrow(/different draft/i);
+    expect(writes()).toHaveLength(count);
+  });
+  it("does not report draft success or write again when a cached draft is now live",async () => {
+    const draft=input();
+    await publishListing("token",setup,draft,{publish:false});
+    const count=writes().length;
+    handler=(url,method)=>url.includes("/offer?")
+      ? response({offers:[{...staged("PUBLISHED"),offerId:"offer-1",listing:{listingId:"live-1"}}]}) : defaultHandler(url,method);
+    expect(await publishListing("token",setup,draft,{publish:false})).toMatchObject({success:false,alreadyListed:true,listingId:"live-1"});
+    expect(writes()).toHaveLength(count);
+  });
+  it("keeps confirmed publication receipt replay idempotent",async () => {
+    const draft=input(), run=vi.fn(async()=>({success:true,sku:draft.sku,offerId:"offer-1",listingId:"live-1"}));
+    const first=await withPublishOperation(draft,true,run);
+    expect(await withPublishOperation(draft,true,run)).toEqual(first);
+    expect(run).toHaveBeenCalledTimes(1);
   });
   it("rejects changed data under a successful attempt ID", async () => {
     const draft = input();
@@ -293,5 +359,62 @@ describe("durable operation receipts", () => {
     expect(await withPublishOperation(draft, false, run)).toMatchObject({ success: true });
     expect(probe).toHaveBeenCalledWith(987654, 0);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("verified seller scope migration", () => {
+  const legacyScope = createHash("sha256").update("pre-upgrade-cookie").digest("hex");
+  const product = {title:"Reviewed book",description:"Exact reviewed description",imageUrls:["https://i.ebayimg.com/images/a.jpg"]};
+  const stableInput = (): PublishInput => ({...input(),accountScope:"verified-seller-one",legacyAccountScopes:[legacyScope]});
+  it("migrates only exact inventory identity from a known legacy scope",async () => {
+    await mkdir(path.join(directory,"ebay-operations"));
+    await recordInventory({...input(),accountScope:legacyScope},product);
+    const stable=stableInput();
+    expect(await ownsInventory(stable,product)).toBe(true);
+    // The migrated stable record remains usable without passing the alias again.
+    expect(await ownsInventory({...stable,legacyAccountScopes:[]},product)).toBe(true);
+    expect(await ownsInventory(stable,{...product,title:"Changed remote item"})).toBe(false);
+  });
+  it("does not adopt unknown sellers, cookie scopes, or local-development ownership",async () => {
+    await mkdir(path.join(directory,"ebay-operations"));
+    await recordInventory({...input(),accountScope:legacyScope},product);
+    await recordInventory(input(),product);
+    expect(await ownsInventory({...input(),accountScope:"seller-two"},product)).toBe(false);
+    expect(await ownsInventory({...stableInput(),legacyAccountScopes:["local"]},product)).toBe(false);
+    expect(await ownsInventory({...stableInput(),legacyAccountScopes:["b".repeat(64)]},product)).toBe(false);
+  });
+  it("keeps a newer stable ownership record authoritative over historical aliases",async () => {
+    await mkdir(path.join(directory,"ebay-operations"));
+    await recordInventory({...input(),accountScope:legacyScope},product);
+    await recordInventory(stableInput(),{...product,title:"New stable draft"});
+    expect(await ownsInventory(stableInput(),product)).toBe(false);
+  });
+  it("replays only a known legacy publication receipt without another operation",async () => {
+    const draft=input();
+    const original=vi.fn(async()=>({success:true,sku:draft.sku,offerId:"old-offer",listingId:"old-live"}));
+    await withPublishOperation({...draft,accountScope:legacyScope},true,original);
+    const repeat=vi.fn(async()=>({success:true,sku:draft.sku,offerId:"new-offer",listingId:"new-live"}));
+    expect(await withPublishOperation({...draft,accountScope:"verified-seller-one",legacyAccountScopes:[legacyScope]},true,repeat))
+      .toMatchObject({listingId:"old-live"});
+    expect(repeat).not.toHaveBeenCalled();
+    expect(await withPublishOperation({...draft,accountScope:"seller-two"},true,repeat)).toMatchObject({listingId:"new-live"});
+    expect(repeat).toHaveBeenCalledTimes(1);
+  });
+  it("requires exact request fingerprints when reading a legacy receipt",async () => {
+    const draft=input();
+    await withPublishOperation({...draft,accountScope:legacyScope},true,async()=>({success:true,sku:draft.sku,listingId:"old-live"}));
+    const run=vi.fn(async()=>({success:true,sku:draft.sku}));
+    await expect(withPublishOperation({...draft,listing:{...draft.listing,suggested_price:999},accountScope:"verified-seller-one",legacyAccountScopes:[legacyScope]},true,run))
+      .rejects.toThrow(/different listing data/i);
+    expect(run).not.toHaveBeenCalled();
+  });
+  it("revalidates draft operations even when a known legacy success exists",async () => {
+    const draft=input();
+    await withPublishOperation({...draft,accountScope:legacyScope},false,async()=>({success:true,sku:draft.sku,offerId:"deleted-draft",draft:true}));
+    const restage=vi.fn(async()=>({success:true,sku:draft.sku,offerId:"current-draft",draft:true}));
+    expect(await withPublishOperation({...draft,accountScope:"verified-seller-one",legacyAccountScopes:[legacyScope]},false,restage))
+      .toMatchObject({offerId:"current-draft"});
+    expect(restage).toHaveBeenCalledTimes(1);
   });
 });

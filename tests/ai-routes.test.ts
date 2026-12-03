@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const { create, list, provider } = vi.hoisted(() => ({ create: vi.fn(), list: vi.fn(), provider: { value: "anthropic" } }));
+const { create, openaiCreate, list, provider } = vi.hoisted(() => ({ create: vi.fn(), openaiCreate: vi.fn(), list: vi.fn(), provider: { value: "anthropic" } }));
 vi.mock("@/lib/aiProvider", () => ({ aiProvider: () => provider.value,
-  getAiClient: () => ({ messages: { create } }) }));
+  getAiClient: () => ({ messages: { create }, chat: { completions: { create: openaiCreate } } }) }));
 vi.mock("@/lib/anthropic", async importOriginal => ({
   ...(await importOriginal<typeof import("@/lib/anthropic")>()),
   getClient: () => ({ models: { list } }),
@@ -21,11 +21,35 @@ function request(profile = "hard_goods", analysisModel?: string) {
   return new NextRequest("http://localhost/api/analyze", { method: "POST", body: JSON.stringify({
     profile, analysisModel, images: [{ mediaType: "image/jpeg", data: "aGVsbG8=" }] }) });
 }
-beforeEach(() => { vi.resetModules(); create.mockReset(); list.mockReset(); provider.value = "anthropic"; });
+beforeEach(() => { vi.resetModules(); create.mockReset(); openaiCreate.mockReset(); list.mockReset(); provider.value = "anthropic"; });
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe("balanced analysis route", () => {
+  it.each(["anthropic", "openai"])("rejects malformed %s fields before rendering without another paid attempt", async selected => {
+    provider.value=selected;
+    const malformed={...listing,item_specifics:{Author:123}};
+    create.mockResolvedValue(message(malformed));
+    openaiCreate.mockResolvedValue({model:"gpt-5.6-terra",choices:[{message:{content:JSON.stringify(malformed)},finish_reason:"stop"}],
+      usage:{prompt_tokens:100,completion_tokens:20}});
+    const {POST}=await import("@/app/api/analyze/route");
+    const response=await POST(request());
+    expect(response.status).toBe(422);
+    const data=await response.json();
+    expect(data.ok).toBe(false);expect(data.error).toContain("item specifics");expect(data).not.toHaveProperty("listing");
+    expect(data.usage).toMatchObject({calls:1,inputTokens:100,outputTokens:20});
+    expect(selected === "anthropic" ? create : openaiCreate).toHaveBeenCalledTimes(1);
+  });
+  it.each(["anthropic", "openai"])("rejects malformed %s JSON without a second paid attempt",async selected => {
+    provider.value=selected;
+    create.mockResolvedValue({...message({}),content:[{type:"text",text:"not JSON"}]});
+    openaiCreate.mockResolvedValue({model:"gpt-5.6-terra",choices:[{message:{content:"not JSON"},finish_reason:"stop"}],
+      usage:{prompt_tokens:100,completion_tokens:20}});
+    const {POST}=await import("@/app/api/analyze/route");
+    const response=await POST(request());expect(response.status).toBe(422);
+    expect((await response.json()).error).toContain("invalid JSON");
+    expect(selected === "anthropic" ? create : openaiCreate).toHaveBeenCalledTimes(1);
+  });
   it("never bills an unapproved browser-selected family member", async () => {
     create.mockResolvedValue(message(listing));
     const { POST } = await import("@/app/api/analyze/route");

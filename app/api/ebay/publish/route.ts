@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sellerContext } from "@/lib/ebay/seller-context";
 import { validatePublishInput } from "@/lib/ebay/reliability";
 import { withDeadline } from "@/lib/network";
 import { NextRequest, NextResponse } from "next/server";
@@ -26,7 +26,9 @@ export async function POST(req: NextRequest) {
 
   try { validatePublishInput(body); }
   catch (e) { return NextResponse.json({ success:false,error:(e as Error).message },{status:400}); }
-  body.accountScope = createHash("sha256").update(req.cookies.get(EBAY_COOKIE)?.value || "").digest("hex");
+  // Never accept seller identities or migration aliases supplied by the browser.
+  delete body.accountScope;
+  delete body.legacyAccountScopes;
 
   // Mint a fresh access token from the encrypted connection cookie.
   let accessToken: string | null;
@@ -43,6 +45,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const context = await withDeadline(30_000, () => sellerContext(accessToken!,req.cookies.get(EBAY_COOKIE)!.value));
+    body.accountScope=context.accountScope;
+    body.legacyAccountScopes=context.legacyAccountScopes;
     const setup = await withDeadline(60_000, () => fetchAccountSetup(accessToken!));
     const result = await publishListing(accessToken, setup, body);
     // A failed publish is a business outcome (eBay rejected the listing), not a

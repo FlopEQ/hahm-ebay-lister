@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { SIZE_REQUIRED_CATEGORIES } from "@/lib/categories";
 import { printInventoryLabel } from "@/lib/labelPrint";
 import { ebayPhotoIds, MAX_EBAY_PHOTOS, rotated } from "@/lib/photoSelection";
+import { normalizeListingForReview } from "@/lib/listing-shape";
 import { formatAiCost } from "@/lib/model-preferences";
 import type { EbayPolicyOptions, ItemGroup, ListingResult, ListingValidation, Photo } from "@/lib/types";
 
@@ -105,7 +106,8 @@ export function ListingCard({
   const [overIndex, setOverIndex] = useState<number | null>(null);
   const [newSpecificKey, setNewSpecificKey] = useState("");
   const [newSpecificValue, setNewSpecificValue] = useState("");
-  const listing = group.listing;
+  const reviewListing = useMemo(() => group.listing ? normalizeListingForReview(group.listing) : null,[group.listing]);
+  const listing = reviewListing?.listing;
   const selectedPhotoIds = ebayPhotoIds(group);
   const cover = photoById(selectedPhotoIds[0] ?? group.photoIds[0]);
   const hiddenPhotoIds = new Set(group.hiddenPhotoIds ?? []);
@@ -230,6 +232,9 @@ export function ListingCard({
         )}
       </header>
 
+      {reviewListing && reviewListing.issues.length > 0 && <p className="post-result err" role="alert">
+        Some saved listing values need review ({reviewListing.issues.join(", ")}). Scalar values are shown as text; unreadable values are blank. Edit these fields before saving to eBay.
+      </p>}
       {open && listing && group.status === "done" && (
         <div className="listing-card-body">
           {group.photoIds.length > 0 && (
