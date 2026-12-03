@@ -4,7 +4,7 @@ vi.mock("@/lib/api-guard", () => ({ guardApiRequest: vi.fn(() => null) }));
 vi.mock("@/lib/ebay/session", () => ({ EBAY_COOKIE: "ebay", accessTokenFromCookie: vi.fn(async () => "token") }));
 vi.mock("@/lib/photo-assets", () => ({ loadPhotoAsset: vi.fn(async () => ({mediaType:"image/jpeg",data:"YQ=="})) }));
 vi.mock("@/lib/ebay/publish", () => ({ uploadPhotos: vi.fn(), PhotoUploadError: class extends Error {
-  constructor(message:string,public urls:string[]) { super(message); }
+  constructor(message:string,public urls:string[],public receipts:{index:number;url:string}[] = []) { super(message); }
 } }));
 import { POST } from "@/app/api/ebay/upload-photos/route";
 import { loadPhotoAsset } from "@/lib/photo-assets";
@@ -69,8 +69,32 @@ describe("photo upload route", () => {
     vi.mocked(uploadPhotos).mockRejectedValueOnce(new PhotoUploadError("Photo failed",["https://i.ebayimg.com/first.jpg"]));
     const res = await POST(request([raw,raw,raw]));
     expect(res.status).toBe(422);
-    expect(await res.json()).toEqual({ok:false,urls:["https://i.ebayimg.com/first.jpg"],failed:2,error:"Photo failed"});
+    expect(await res.json()).toEqual({ok:false,urls:["https://i.ebayimg.com/first.jpg"],receipts:[{index:0,url:"https://i.ebayimg.com/first.jpg"}],failed:2,error:"Photo failed"});
     expect(uploadPhotos).toHaveBeenCalledTimes(1);
+  });
+  it("returns later successes with their original selected-photo indices", async () => {
+    const receipts = [{index:2,url:"https://i.ebayimg.com/third.jpg"},{index:7,url:"https://i.ebayimg.com/eighth.jpg"}];
+    vi.mocked(uploadPhotos).mockRejectedValueOnce(new PhotoUploadError("First photo failed",[],receipts));
+    const req = new NextRequest("http://localhost/api/ebay/upload-photos",{method:"POST",body:JSON.stringify({
+      sku:"BIN-1",images:[raw,raw,raw],photoIndices:[0,2,7],startIndex:0})});
+    const res = await POST(req);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ok:false,urls:[],receipts,failed:1,error:"First photo failed"});
+    expect(uploadPhotos).toHaveBeenCalledTimes(1);
+    expect(uploadPhotos).toHaveBeenCalledWith("token",[raw,raw,raw],"BIN-1",0,[0,2,7]);
+  });
+  it.each([[1,1],[0,24],[-1,2],[1.5,2],[1]].map(indices => [indices] as const))("rejects invalid or duplicate indexed photo positions %j", async indices => {
+    const req = new NextRequest("http://localhost/api/ebay/upload-photos",{method:"POST",body:JSON.stringify({
+      sku:"BIN-1",images:[raw,raw],photoIndices:indices})});
+    expect((await POST(req)).status).toBe(400);
+    expect(uploadPhotos).not.toHaveBeenCalled();
+  });
+  it("reports indexed receipts on a successful sparse upload", async () => {
+    const req = new NextRequest("http://localhost/api/ebay/upload-photos",{method:"POST",body:JSON.stringify({
+      sku:"BIN-1",images:[raw,raw],photoIndices:[1,7]})});
+    const result = await (await POST(req)).json();
+    expect(result.receipts).toEqual([{index:1,url:"https://i.ebayimg.com/0.jpg"},{index:7,url:"https://i.ebayimg.com/1.jpg"}]);
+    expect(result.failed).toBe(0);
   });
   it("enforces access guard and connected session", async () => {
     vi.mocked(guardApiRequest).mockReturnValueOnce(NextResponse.json({error:"Denied"},{status:403}));

@@ -7,6 +7,13 @@ const deferred = () => { let resolve!: (url:string) => void, reject!: (error:Err
 const images = (n:number) => Array.from({length:n},(_,i) => ({mediaType:"image/jpeg",data:`photo${i}`}));
 beforeEach(() => { vi.mocked(uploadMediaImage).mockReset(); });
 describe("ordered eBay photo uploads", () => {
+  it("keeps original photo numbering when explicitly retrying sparse missing indices", async () => {
+    vi.mocked(uploadMediaImage).mockResolvedValueOnce("url1").mockRejectedValueOnce(new Error("Photo 6 rejected"));
+    const result = await uploadPhotos("token",images(2),"SKU",0,[1,5]).catch(error => error);
+    expect(result.receipts).toEqual([{index:1,url:"url1"}]);
+    expect(vi.mocked(uploadMediaImage).mock.calls.map(call => call[3])).toEqual(["SKU-2.jpg","SKU-6.jpg"]);
+    expect(uploadMediaImage).toHaveBeenCalledTimes(2);
+  });
   it("keeps input ordering when upload responses complete out of order", async () => {
     const gates = Array.from({length:4},deferred);
     vi.mocked(uploadMediaImage).mockImplementation((_token,data) => gates[Number(data.slice(5))].promise);
@@ -15,7 +22,7 @@ describe("ordered eBay photo uploads", () => {
     expect(await pending).toEqual(["url0","url1","url2","url3"]);
     expect(vi.mocked(uploadMediaImage).mock.calls.map(call => call[3])).toEqual(["SKU-9.jpg","SKU-10.jpg","SKU-11.jpg","SKU-12.jpg"]);
   });
-  it("waits for every started upload and returns only the prefix before the first failure", async () => {
+  it("waits for every started upload and preserves every confirmed photo after a gap", async () => {
     const gates = Array.from({length:4},deferred);
     vi.mocked(uploadMediaImage).mockImplementation((_token,data) => gates[Number(data.slice(5))].promise);
     let settled = false;
@@ -27,6 +34,7 @@ describe("ordered eBay photo uploads", () => {
     const result = await outcome;
     expect(result.error).toBeInstanceOf(PhotoUploadError);
     expect(result.error.urls).toEqual(["url0"]);
+    expect(result.error.receipts).toEqual([{index:0,url:"url0"},{index:2,url:"url2"},{index:3,url:"url3"}]);
     expect(result.error.message).toBe("Second image rejected");
     expect(uploadMediaImage).toHaveBeenCalledTimes(4);
   });

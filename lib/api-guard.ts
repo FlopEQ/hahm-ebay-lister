@@ -16,9 +16,8 @@ import crypto from "crypto";
  */
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
-// High enough that a legitimate batch session (sort chunks + parallel listing
-// writes + post-all publishes + status checks) never trips it; APP_SECRET is
-// the real access gate, this only blunts anonymous hammering.
+// Anonymous attempts share a deliberately small budget. Authenticated work uses
+// independent budgets so photo-heavy batches cannot exhaust the save allowance.
 const RATE_LIMIT_MAX_REQUESTS = 40;
 
 // Per-serverless-instance limiter. Not a global guarantee (each warm lambda
@@ -41,14 +40,30 @@ function clientIp(req: NextRequest): string {
 
 interface RateOptions { bucket: string; maxRequests: number }
 
-function rateLimited(ip: string, maxRequests = RATE_LIMIT_MAX_REQUESTS): boolean {
+function retryAfter(ip: string, maxRequests = RATE_LIMIT_MAX_REQUESTS): number | null {
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
   const recent = (hits.get(ip) ?? []).filter((t) => t > windowStart);
+  if (recent.length >= maxRequests) {
+    hits.set(ip, recent);
+    return Math.max(1, Math.ceil((recent[0] + RATE_LIMIT_WINDOW_MS - now) / 1000));
+  }
   recent.push(now);
   hits.set(ip, recent);
   if (hits.size > 5000) hits.clear(); // bound memory under address-spray
-  return recent.length > maxRequests;
+  return null;
+}
+
+function authenticatedRateOptions(req: NextRequest): RateOptions {
+  const pathname = req.nextUrl.pathname;
+  if (pathname === "/api/workspace") return { bucket: "workspace", maxRequests: 600 };
+  if (pathname === "/api/photo-assets" || pathname === "/api/ebay/upload-photos")
+    return { bucket: pathname === "/api/photo-assets" ? "photo-assets" : "ebay-photos", maxRequests: 600 };
+  if (["/api/ebay/publish", "/api/ebay/draft", "/api/ebay/staged-offers"].includes(pathname))
+    return { bucket: "ebay-publishing", maxRequests: 120 };
+  if (["/api/analyze", "/api/sort", "/api/merge-check"].includes(pathname))
+    return { bucket: "ai", maxRequests: 120 };
+  return { bucket: "account", maxRequests: 120 };
 }
 
 /**
@@ -56,11 +71,13 @@ function rateLimited(ip: string, maxRequests = RATE_LIMIT_MAX_REQUESTS): boolean
  * code (the eBay OAuth callback, the status probe) but shouldn't be hammered.
  */
 export function rateLimitRequest(req: NextRequest, options?: RateOptions): NextResponse | null {
-  const key = options ? `${options.bucket}:${clientIp(req)}` : clientIp(req);
-  if (rateLimited(key, options?.maxRequests)) {
+  const key = options ? `${options.bucket}:${clientIp(req)}` : `public:${clientIp(req)}`;
+  const seconds = retryAfter(key, options?.maxRequests);
+  if (seconds !== null) {
     return NextResponse.json(
-      { ok: false, error: "Too many requests — wait a minute and try again." },
-      { status: 429 }
+      { ok: false, code: "RATE_LIMITED", retryAfterSeconds: seconds,
+        error: `Too many requests — wait ${seconds} seconds, then retry the unfinished step.` },
+      { status: 429, headers: { "Retry-After": String(seconds) } }
     );
   }
   return null;
@@ -70,10 +87,6 @@ export function rateLimitRequest(req: NextRequest, options?: RateOptions): NextR
  * Returns an error response when the request isn't allowed, or null to proceed.
  */
 export function guardApiRequest(req: NextRequest, options?: RateOptions): NextResponse | null {
-  // A higher-volume local-photo bucket is available only after authentication.
-  const limited = options ? null : rateLimitRequest(req);
-  if (limited) return limited;
-
   const secret = process.env.APP_SECRET;
   if (!secret) {
     // Fail closed in production — never run a deployed app without an access code.
@@ -87,12 +100,14 @@ export function guardApiRequest(req: NextRequest, options?: RateOptions): NextRe
         { status: 503 }
       );
     }
-    return options ? rateLimitRequest(req, options) : null; // local development only
+    // Local development still has bounded independent work budgets.
+    const rate = options ?? authenticatedRateOptions(req);
+    return rateLimitRequest(req, { ...rate, bucket: `authenticated:${rate.bucket}` });
   }
 
   const provided = req.headers.get("x-app-secret") ?? "";
   if (!provided || !timingSafeEqual(provided, secret)) {
-    const deniedLimit = options ? rateLimitRequest(req) : null;
+    const deniedLimit = rateLimitRequest(req, { bucket: "unauthorized", maxRequests: RATE_LIMIT_MAX_REQUESTS });
     if (deniedLimit) return deniedLimit;
     return NextResponse.json(
       { ok: false, code: "ACCESS_CODE_REQUIRED", error: "Access code required." },
@@ -100,7 +115,8 @@ export function guardApiRequest(req: NextRequest, options?: RateOptions): NextRe
     );
   }
 
-  return options ? rateLimitRequest(req, options) : null;
+  const rate = options ?? authenticatedRateOptions(req);
+  return rateLimitRequest(req, { ...rate, bucket: `authenticated:${rate.bucket}` });
 }
 
 /** Log the real error server-side; return only a safe message to the client. */

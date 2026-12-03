@@ -1079,16 +1079,18 @@ async function findPublishedOffer(
   return null;
 }
 
-// Preserve only a confirmed, contiguous prefix so retries retain photo order.
+// Keep the legacy prefix plus every confirmed indexed upload. Missing photos
+// must be retried explicitly; successful later photos are never uploaded again.
 export class PhotoUploadError extends Error {
-  constructor(message: string, public urls: string[]) { super(message); }
+  constructor(message: string, public urls: string[], public receipts: { index: number; url: string }[] = []) { super(message); }
 }
 
 export async function uploadPhotos(
   accessToken: string,
   images: { mediaType: string; data: string }[],
   sku: string,
-  nameOffset = 0
+  nameOffset = 0,
+  photoIndices?: number[],
 ): Promise<string[]> {
   const results: (string | undefined)[] = new Array(images.length);
   const failures: (Error | undefined)[] = new Array(images.length);
@@ -1097,13 +1099,14 @@ export async function uploadPhotos(
     while (cursor < images.length) {
       const i = cursor++;
       try { results[i] = await uploadMediaImage(accessToken, images[i].data,
-        images[i].mediaType, `${sku}-${nameOffset + i + 1}.jpg`); }
+        images[i].mediaType, `${sku}-${(photoIndices?.[i] ?? nameOffset + i) + 1}.jpg`); }
       catch (error) { failures[i] = error instanceof Error ? error : new Error("eBay photo upload failed."); }
     }
   }));
   const firstFailure = failures.findIndex(Boolean);
   if (firstFailure >= 0)
-    throw new PhotoUploadError(failures[firstFailure]!.message, results.slice(0, firstFailure) as string[]);
+    throw new PhotoUploadError(failures[firstFailure]!.message, results.slice(0, firstFailure) as string[],
+      results.flatMap((url, i) => url ? [{ index: photoIndices?.[i] ?? nameOffset + i, url }] : []));
   return results as string[];
 }
 

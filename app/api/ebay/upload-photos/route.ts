@@ -48,7 +48,7 @@ function validImage(image: unknown): image is PhotoUpload {
 export async function POST(req: NextRequest) {
   const denied = guardApiRequest(req);
   if (denied) return denied;
-  let body: { sku?: unknown; images?: unknown; startIndex?: unknown };
+  let body: { sku?: unknown; images?: unknown; startIndex?: unknown; photoIndices?: unknown };
   try {
     body = JSON.parse(await readBody(req));
   } catch (error) {
@@ -59,10 +59,14 @@ export async function POST(req: NextRequest) {
   const sku = typeof body?.sku === "string" ? body.sku.trim() : "";
   const startIndex = body?.startIndex ?? 0;
   const images = body?.images;
+  const photoIndices = body?.photoIndices;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$/.test(sku) || !Array.isArray(images) || !images.length ||
       images.length > MAX_PHOTOS_PER_REQUEST || !images.every(validImage) ||
       typeof startIndex !== "number" || !Number.isInteger(startIndex) || startIndex < 0 ||
-      startIndex + images.length > MAX_EBAY_PHOTOS ||
+      (photoIndices === undefined ? startIndex + images.length > MAX_EBAY_PHOTOS :
+        !Array.isArray(photoIndices) || photoIndices.length !== images.length ||
+        photoIndices.some(i => typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= MAX_EBAY_PHOTOS) ||
+        new Set(photoIndices).size !== photoIndices.length) ||
       images.reduce((n,i) => n + ("data" in i ? i.data.length : 128),0) > 3_800_000)
     return NextResponse.json({ok:false,error:"Invalid SKU, photos, rotation, or photo count."},{status:400});
 
@@ -86,11 +90,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ok:false,error:"eBay isn't connected. Connect your account and try again."},{status:401});
 
   try {
-    const urls = await withDeadline(90_000, () => uploadPhotos(accessToken, resolved, sku, startIndex));
-    return NextResponse.json({ok:true,urls,failed:0});
+    const indices = photoIndices as number[] | undefined;
+    const urls = await withDeadline(90_000, () => indices
+      ? uploadPhotos(accessToken, resolved, sku, startIndex, indices)
+      : uploadPhotos(accessToken, resolved, sku, startIndex));
+    const receipts = urls.map((url,index) => ({ index: indices?.[index] ?? startIndex + index, url }));
+    return NextResponse.json({ok:true,urls,receipts,failed:0});
   } catch (error) {
     const urls = error instanceof PhotoUploadError ? error.urls : [];
-    return NextResponse.json({ok:false,urls,failed:images.length-urls.length,
+    const indices = photoIndices as number[] | undefined;
+    const receipts = error instanceof PhotoUploadError && error.receipts?.length
+      ? error.receipts : urls.map((url,index) => ({ index: indices?.[index] ?? startIndex + index, url }));
+    return NextResponse.json({ok:false,urls,receipts,failed:images.length-receipts.length,
       error:error instanceof Error ? error.message : "eBay photo upload failed."},{status:422});
   }
 }

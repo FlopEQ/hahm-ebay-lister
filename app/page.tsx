@@ -5,11 +5,16 @@ import { apiPost } from "@/lib/api-client";
 import { addAiUsage, formatAiCost, getAnalysisModel, getSortModel, unreportedAiUsage } from "@/lib/model-preferences";
 import { resizeImage } from "@/lib/resize";
 import { ebayPhotoIds, MAX_EBAY_PHOTOS } from "@/lib/photoSelection";
+import { fingerprint } from "@/lib/fingerprint";
+import { applyMarketCheck } from "@/lib/market-check";
+import { WorkspaceClient, type WorkspaceProblem } from "@/lib/workspace-client";
+import { APP_VERSION } from "@/lib/version";
+import { downloadFile } from "@/lib/export";
 import { photoFingerprintSource } from "@/lib/photo-fingerprint";
 import { processPhotoIntake } from "@/lib/photo-intake";
 import { rotateImageData } from "@/lib/rotateImage";
 import { buildSku } from "@/lib/sku";
-import { chunkImagesForUpload, type PhotoUpload } from "@/lib/uploadBatches";
+import { chunkImagesForUpload, recoverPhotoUploads, type PhotoUpload } from "@/lib/uploadBatches";
 import { cleanListingIdentifiers } from "@/lib/listingCleanup";
 import { withPolicyDefaults } from "@/lib/ebay/policy-defaults";
 import { EbayConnect } from "./EbayConnect";
@@ -66,16 +71,6 @@ function safeWorkspaceGroups(groups: ItemGroup[]): ItemGroup[] {
   }));
 }
 
-let workspaceWrites: Promise<Response> = Promise.resolve(new Response());
-function saveBatch(body: unknown): Promise<Response> {
-  workspaceWrites = workspaceWrites.then(() => apiPost("/api/workspace", body), () => apiPost("/api/workspace", body));
-  return workspaceWrites;
-}
-async function fingerprint(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
-}
 
 function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -137,6 +132,8 @@ export default function Home() {
   const aiUsageRef = useRef<AiUsageSummary | undefined>(undefined);
   const aiCallsRef = useRef(0);
   const analyzingGroupsRef = useRef(new Set<string>());
+  const analysisRunsRef = useRef(new Map<string,string>());
+  const priceFrozenRef = useRef(new Set<string>());
   const addUsage = useCallback((usage?: AiUsageSummary) => {
     if (!usage) return;
     aiUsageRef.current = addAiUsage(aiUsageRef.current, usage);
@@ -169,6 +166,14 @@ export default function Home() {
   const [ebayPolicies, setEbayPolicies] = useState<EbayPolicyOptions | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState("Loading saved batches...");
+  const [workspaceProblem, setWorkspaceProblem] = useState<WorkspaceProblem | null>(null);
+  const storageClientRef = useRef<WorkspaceClient | null>(null);
+  if (!storageClientRef.current) storageClientRef.current = new WorkspaceClient(
+    body => apiPost("/api/workspace",body), problem => {
+      setWorkspaceProblem(problem); setWorkspaceStatus(problem.error);
+    });
+  const saveBatch = useCallback((body: {action?:string;batchId?:string;[key:string]:unknown}) =>
+    storageClientRef.current!.request(body), []);
   const [batches, setBatches] = useState<SavedBatchMeta[]>([]);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [batchName, setBatchName] = useState("New batch");
@@ -195,6 +200,9 @@ export default function Home() {
   const applyBatch = useCallback((record: SavedBatchRecord) => {
     if (sendingRef.current.size) return;
     skipNextSaveRef.current = true;
+    setWorkspaceProblem(null);
+    analysisRunsRef.current.clear();
+    priceFrozenRef.current.clear();
     setActiveBatchId(record.id);
     setBatchName(record.name);
     setPhotos(record.workspace.photos);
@@ -214,7 +222,7 @@ export default function Home() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await apiPost("/api/workspace", { action: "load" });
+        const res = await saveBatch({ action: "load" });
         const data = (await readJson(res)) as {
           ok?: boolean;
           batch?: SavedBatchRecord;
@@ -236,10 +244,10 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [applyBatch]);
+  }, [applyBatch,saveBatch]);
 
   useEffect(() => {
-    if (!workspaceLoaded || batchNavigationRef.current) return;
+    if (!workspaceLoaded || batchNavigationRef.current || workspaceProblem) return;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
       return;
@@ -286,7 +294,7 @@ export default function Home() {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
-  }, [workspaceLoaded, activeBatchId, batchName, photos, binPrefix, batchCategory, step, groups, orphanIds, skuStart, aiUsage]);
+  }, [workspaceLoaded, activeBatchId, batchName, photos, binPrefix, batchCategory, step, groups, orphanIds, skuStart, aiUsage,workspaceProblem,saveBatch]);
 
   // Keep eBay connection status in sync (also after the connect bar updates).
   useEffect(() => {
@@ -616,6 +624,9 @@ export default function Home() {
       const group = groupsRef.current.find((g) => g.id === groupId);
       if (!group) return;
       analyzingGroupsRef.current.add(groupId);
+      const analysisRun = newId();
+      analysisRunsRef.current.set(groupId,analysisRun);
+      priceFrozenRef.current.delete(groupId);
       aiCallsRef.current++;
       const imgs = group.photoIds
         .map((id) => photoMap.get(id))
@@ -655,25 +666,9 @@ export default function Home() {
               setGroups((prev) =>
                 prev.map((g) => {
                   if (g.id !== groupId) return g;
-                  const comps = d.comps!;
-                  const compPrice = comps.listPrice ?? comps.median;
-                  const canTrustIdentifierPrice =
-                    comps.source === "identifier" &&
-                    comps.count >= 2 &&
-                    comps.confidence >= 0.1 &&
-                    compPrice !== undefined &&
-                    compPrice > 0;
-                  const userChangedPrice =
-                    String(g.listing?.suggested_price ?? "") !==
-                    String(data.listing?.suggested_price ?? "");
-                  return {
-                    ...g,
-                    comps,
-                    listing:
-                      g.listing && canTrustIdentifierPrice && !userChangedPrice
-                        ? { ...g.listing, suggested_price: compPrice }
-                        : g.listing,
-                  };
+                  if (analysisRunsRef.current.get(groupId) !== analysisRun) return g;
+                  return applyMarketCheck(g,data.listing!,d.comps!,
+                    priceFrozenRef.current.has(groupId) || sendingRef.current.has(groupId));
                 })
               );
             }
@@ -727,8 +722,9 @@ export default function Home() {
   const sendGroupToEbay = useCallback(
     async (groupId: string, mode: "draft" | "publish") => {
       let group = groupsRef.current.find(g => g.id === groupId);
-      if (batchNavigationRef.current || !group?.listing || group.postStatus === "posted" || sendingRef.current.has(groupId)) return;
+      if (workspaceProblem || batchNavigationRef.current || !group?.listing || group.postStatus === "posted" || sendingRef.current.has(groupId)) return;
       sendingRef.current.add(groupId);
+      priceFrozenRef.current.add(groupId);
       const patchGroup = (patch: Partial<ItemGroup>) => {
         groupsRef.current = groupsRef.current.map(g => g.id === groupId ? {...g,...patch} : g);
         setGroups(prev => prev.map(g => g.id === groupId ? {...g,...patch} : g));
@@ -783,20 +779,15 @@ export default function Home() {
           if (p.uploadAssetId) return {assetId:p.uploadAssetId,rotation:group!.photoRotations?.[id] || 0};
           return rotateImageData({mediaType:p.mediaType,data:p.data},group!.photoRotations?.[id] || 0);
         }));
-        const imageUrls = group.ebayUpload?.fingerprint === photoFingerprint ? [...group.ebayUpload.urls] : [];
-        if (imageUrls.length > images.length) throw new Error("Saved photo receipts are inconsistent. Change the photo selection and retry.");
-        let uploadedCount = imageUrls.length;
-        for (const batch of chunkImagesForUpload(images.slice(uploadedCount))) {
-          // Media creation has no idempotency guarantee: never repeat its POST automatically.
-          const data = await readJson(await apiPost("/api/ebay/upload-photos",{sku:group.sku,images:batch,startIndex:uploadedCount}));
-          if (Array.isArray(data.urls) && data.urls.length > 0 && data.urls.length <= batch.length) {
-            imageUrls.push(...data.urls); uploadedCount += data.urls.length;
-            patchGroup({ebayUpload:{fingerprint:photoFingerprint,urls:[...imageUrls]}});
+        const imageUrls = await recoverPhotoUploads(images,
+          group.ebayUpload?.fingerprint === photoFingerprint ? group.ebayUpload : undefined,
+          async (batch,photoIndices) => readJson(await apiPost("/api/ebay/upload-photos",{
+            sku:group!.sku,images:batch,photoIndices,
+          })), async receipts => {
+            patchGroup({ebayUpload:{fingerprint:photoFingerprint,receipts}});
+            // Save every confirmed response before a partial-failure message or listing write.
             await persist();
-          }
-          if (!data.ok || !Array.isArray(data.urls) || data.urls.length !== batch.length)
-            throw new Error(data.error || "Some photos failed to upload. Retry; confirmed photo batches are saved.");
-        }
+          });
         const attemptFingerprint = await fingerprint({mode,sku:group.sku,listing:group.listing,imageUrls});
         const attempt = group.ebayAttempt?.fingerprint === attemptFingerprint ? group.ebayAttempt : {id:newId(),fingerprint:attemptFingerprint};
         patchGroup({ebayAttempt:attempt});
@@ -818,7 +809,7 @@ export default function Home() {
           postError:(e as Error).message});
       } finally { sendingRef.current.delete(groupId); }
     },
-    [photoMap,activeBatchId,batchName,photos,binPrefix,batchCategory,step,orphanIds,skuStart,aiPost,ebayPolicies]
+    [photoMap,activeBatchId,batchName,photos,binPrefix,batchCategory,step,orphanIds,skuStart,aiPost,ebayPolicies,workspaceProblem,saveBatch]
   );
 
   const saveDraftGroup = useCallback(
@@ -893,6 +884,36 @@ export default function Home() {
     void runBatchAction("delete",{batchId:activeBatchId});
   };
 
+  const reloadWorkspace = async (recover: boolean) => {
+    if (batchNavigationRef.current || importingRef.current || sendingRef.current.size || aiCallsRef.current) return;
+    if (activeBatchId && !window.confirm("Reload the saved batch? Unsaved browser edits will be replaced. Download a copy first if you want to keep them.")) return;
+    batchNavigationRef.current = true; setBatchBusy(true);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    try {
+      let target = activeBatchId;
+      if (recover) {
+        const rebuilt = await readJson(await saveBatch({action:"recover"}));
+        if (!rebuilt.ok) throw new Error(rebuilt.error || "Could not recover the batch list.");
+        setBatches(rebuilt.batches || []);
+        if (!rebuilt.batches?.some((b: SavedBatchMeta) => b.id === target)) target = rebuilt.activeBatchId;
+      }
+      if (!recover) {
+        const listed = await readJson(await saveBatch({action:"list"}));
+        if (!listed.ok) throw new Error(listed.error || "Could not load saved batches.");
+        setBatches(listed.batches || []);
+        if (!listed.batches?.some((b: SavedBatchMeta) => b.id === target)) target = listed.activeBatchId;
+      }
+      const data = await readJson(await saveBatch({action:"load",...(target ? {batchId:target} : {})}));
+      if (!data.ok || !data.batch) throw new Error(data.error || "Could not reload the saved batch.");
+      setBatches(data.batches || []); applyBatch(data.batch);
+    } catch (error) { setWorkspaceStatus((error as Error).message); }
+    finally { batchNavigationRef.current=false; setBatchBusy(false); }
+  };
+  const downloadLocalEdits = () => downloadFile("unsaved-batch.json",JSON.stringify({
+    name:batchName,batchId:activeBatchId,workspace:{version:1,updatedAt:new Date().toISOString(),
+      photos,binPrefix,batchCategory,step,groups:safeWorkspaceGroups(groupsRef.current),orphanIds,skuStart,aiUsage:aiUsageRef.current},
+  },null,2),"application/json");
+
   const usableGroups = useMemo(
     () => groups.filter((g) => g.photoIds.length > 0),
     [groups]
@@ -901,6 +922,15 @@ export default function Home() {
   return (
     <main className="wrap" inert={batchBusy || undefined}>
       <EbayConnect />
+      <p className="app-version">Listing Writer · Version {APP_VERSION}</p>
+      {workspaceProblem && <section className="workspace-problem" role="alert">
+        <p>{workspaceProblem.error}</p>
+        <p>Automatic saving is paused. Your browser edits have been kept. Download a copy before reloading.</p>
+        {activeBatchId && <button type="button" className="btn-ghost" onClick={downloadLocalEdits}>Download browser edits</button>}
+        <button type="button" className="btn-ghost" onClick={() => void reloadWorkspace(workspaceProblem.code === "BATCH_INDEX_UNAVAILABLE")}>
+          {workspaceProblem.code === "BATCH_INDEX_UNAVAILABLE" ? "Recover batch list and reload" : "Reload saved batch"}
+        </button>
+      </section>}
 
       <div className="workspace-bar">
         <div className="workspace-main">

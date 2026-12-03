@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiPost } from "@/lib/api-client";
+import { ebayConnectionNeedsHttps, EBAY_HTTPS_GUIDANCE } from "@/lib/ebay/connection-origin";
 
 interface Status {
   configured: boolean;
@@ -13,23 +14,32 @@ export function EbayConnect() {
   const [notice, setNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [pasteValue, setPasteValue] = useState("");
+  const [needsHttps, setNeedsHttps] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const r = await fetch("/api/ebay/status", { cache: "no-store" });
-      setStatus((await r.json()) as Status);
+      if (!r.ok) throw new Error("Could not check the eBay connection.");
+      const current = (await r.json()) as Status;
+      setStatus(current);
+      return current;
     } catch {
       setStatus({ configured: false, connected: false });
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
+    setNeedsHttps(ebayConnectionNeedsHttps(window.location));
     // Surface the result of an OAuth round-trip (?ebay=connected|declined|error).
     const params = new URLSearchParams(window.location.search);
     const e = params.get("ebay");
-    if (e === "connected") setNotice({ ok: true, msg: "eBay account connected!" });
-    else if (e === "declined")
+    void refresh().then(current => {
+      if (e === "connected") setNotice(current?.connected
+        ? { ok: true, msg: "eBay account connected!" }
+        : { ok: false, msg: "eBay authorization finished, but this browser could not retain the connection. Open the app at its HTTPS address and connect again." });
+    });
+    if (e === "declined")
       setNotice({ ok: false, msg: "eBay connection was declined." });
     else if (e === "error")
       setNotice({ ok: false, msg: params.get("msg") || "eBay connection failed." });
@@ -48,6 +58,10 @@ export function EbayConnect() {
   };
 
   const startConnect = async () => {
+    if (ebayConnectionNeedsHttps(window.location)) {
+      setNotice({ ok: false, msg: EBAY_HTTPS_GUIDANCE });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -63,6 +77,10 @@ export function EbayConnect() {
   };
 
   const finishConnect = async () => {
+    if (ebayConnectionNeedsHttps(window.location)) {
+      setNotice({ ok: false, msg: EBAY_HTTPS_GUIDANCE });
+      return;
+    }
     if (!pasteValue.trim()) return;
     setBusy(true);
     setNotice(null);
@@ -71,7 +89,8 @@ export function EbayConnect() {
       const data = (await r.json()) as { ok: boolean; error?: string };
       if (!data.ok) throw new Error(data.error || "Couldn't connect.");
       setPasteValue("");
-      await refresh();
+      const current = await refresh();
+      if (!current?.connected) throw new Error("eBay authorization finished, but this browser could not retain the connection. Open the app at its HTTPS address and connect again.");
       setNotice({ ok: true, msg: "eBay account connected!" });
     } catch (e) {
       setNotice({ ok: false, msg: (e as Error).message });
@@ -108,7 +127,7 @@ export function EbayConnect() {
             type="button"
             className="btn-ghost"
             onClick={startConnect}
-            disabled={busy}
+            disabled={busy || needsHttps}
           >
             Open eBay ↗
           </button>
@@ -129,7 +148,7 @@ export function EbayConnect() {
                 type="button"
                 className="btn-ghost"
                 onClick={finishConnect}
-                disabled={busy || !pasteValue.trim()}
+                disabled={busy || needsHttps || !pasteValue.trim()}
               >
                 {busy ? "Connecting…" : "Finish connecting"}
               </button>
@@ -137,6 +156,7 @@ export function EbayConnect() {
           </div>
         </>
       )}
+      {needsHttps && <span className="ebay-notice err">{EBAY_HTTPS_GUIDANCE}</span>}
       {notice && (
         <span className={`ebay-notice${notice.ok ? "" : " err"}`}>
           {notice.msg}

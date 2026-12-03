@@ -1457,3 +1457,7 @@ textarea {
 .missing-recommended { color: #854d0e; }
 .specific-missing-required input { border-color: #b42318; }
 .specific-missing-recommended input { border-color: #a16207; }
+
+.app-version { color: #615c52; font-size: 0.8rem; text-align: right; }
+.workspace-problem { border: 1px solid #b42318; background: #fff4ed; padding: 1rem; margin-bottom: 1rem; border-radius: 8px; }
+.workspace-problem .btn-ghost { margin-right: 0.5rem; }

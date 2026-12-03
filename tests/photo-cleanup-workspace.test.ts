@@ -7,16 +7,17 @@ import { NextRequest } from "next/server";
 import type { SavedWorkspace } from "@/lib/types";
 vi.mock("@/lib/api-guard", () => ({guardApiRequest:vi.fn(() => null)}));
 let directory:string;
+let revisions = new Map<string,number>();
 let route:typeof import("@/app/api/workspace/route");
 let assets:typeof import("@/lib/photo-assets");
 let cleanup:typeof import("@/lib/photo-cleanup");
 let guard:typeof import("@/lib/api-guard");
 const ledgerFile = () => path.join(directory,"photo-cleanup.json");
 const ledger = async () => JSON.parse(await readFile(ledgerFile(),"utf8"));
-function request(body:unknown) { return new NextRequest("http://localhost/api/workspace",{method:"POST",body:JSON.stringify(body)}); }
+function request(body:unknown) { const input = body as {action?:string;batchId?:string;expectedRevision?:number}; if (input.batchId && !["load","list"].includes(input.action || "") && input.expectedRevision === undefined) input.expectedRevision = revisions.get(input.batchId); return new NextRequest("http://localhost/api/workspace",{method:"POST",body:JSON.stringify(body)}); }
 async function action(body:unknown) {
   const response = await route.POST(request(body));const data = await response.json();
-  expect(response.status,JSON.stringify(data)).toBe(200);expect(data.ok).toBe(true);return data;
+  expect(response.status,JSON.stringify(data)).toBe(200);expect(data.ok).toBe(true);if(data.batch) revisions.set(data.batch.id,data.batch.revision);return data;
 }
 function workspace(ids:string[]):SavedWorkspace {
   return {version:1,updatedAt:new Date().toISOString(),photos:ids.map((id,i) => ({id:`p${i}`,mediaType:"image/jpeg",data:"YQ==",previewUrl:"data:image/jpeg;base64,YQ==",uploadAssetId:id})),
@@ -27,6 +28,7 @@ async function photo() {
   const data = bytes.toString("base64");return {id:await assets.savePhotoAsset(data),data};
 }
 beforeEach(async () => {
+  revisions = new Map();
   directory = await mkdtemp(path.join(tmpdir(),"photo-cleanup-workspace-test-"));
   vi.stubEnv("WORKSPACE_DATA_DIR",directory);vi.stubEnv("NODE_ENV","test");
   vi.resetModules();

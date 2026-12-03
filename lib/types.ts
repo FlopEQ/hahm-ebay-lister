@@ -87,6 +87,8 @@ export interface SavedWorkspace {
 
 export interface SavedBatchMeta {
   id: string;
+  // Legacy files are revision 1; every server response includes a revision.
+  revision?: number;
   name: string;
   updatedAt: string;
   createdAt: string;
@@ -197,6 +199,6 @@ export interface ItemGroup {
     aspects: { name: string; required: boolean; usage?: "REQUIRED" | "RECOMMENDED" | "OPTIONAL"; values: string[]; mode: string }[];
     issues: string[];
   };
-  ebayUpload?: { fingerprint: string; urls: string[] };
+  ebayUpload?: { fingerprint: string; urls?: string[]; receipts?: {index:number;url:string}[] };
   ebayAttempt?: { id: string; fingerprint: string };
 }

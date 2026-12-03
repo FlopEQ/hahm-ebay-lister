@@ -143,3 +143,43 @@ policy exists and no override is configured, it is automatically selected.
 
 Changing defaults does not update offers already staged on eBay. Stage those
 items again after reviewing their selected policies if a change is intended.
+
+## Reliability update: version 2026.12.02 (1.1.0)
+
+Back up the whole data directory and your environment settings before upgrading.
+Install this entire release, run npm ci and npm run build, then restart the app.
+Refresh every open browser tab after upgrading: older clients cannot safely save
+because they do not send the new batch revision. The version appears above the
+batch controls, including when this application was installed from a ZIP.
+
+Saved batches now reject changes from stale tabs/devices. If a conflict occurs,
+automatic saving pauses and browser edits remain available. Use Download browser
+edits before Reload saved batch to retain a local copy. That JSON is a recovery
+copy containing listing data and photo references; it does not embed the private
+high-resolution photo assets. Keep your full data-directory backup as well.
+
+If the batch index is missing or corrupt, saving stops instead of starting an
+empty workspace. Recover batch list and reload validates the surviving batch
+files, backs up the damaged index, and rebuilds its metadata. It does not delete
+batch or photo files. A corrupt individual batch or SKU high-water file still
+requires restoration from a known-good backup; do not delete it to bypass errors.
+
+Photo failures retain all confirmed indexed upload receipts. A manual retry
+uploads only the unfinished photos, maintaining the original cover and order.
+Unconfirmed create requests are not automatically retried. Legacy saved upload
+receipts are read as an ordered prefix and preserved.
+
+Fingerprinting works on HTTP LAN pages, but eBay connections still require HTTPS
+because the connection cookie remains Secure. Use your HTTPS domain/tunnel for
+eBay, or localhost for local development on the server itself. A plain HTTP
+192.168.x.x address cannot retain an eBay connection. No cookie security setting
+has been weakened by this update.
+
+Late market comparisons cannot change the price after eBay preparation/save
+begins. Publishing still requires the reviewed category and condition, every
+selected photo, verified policy choices, operation receipts, and SKU locks.
+
+Authenticated workspace and upload requests have separate batch-sized rate
+limits; failed authentication stays restricted. A rate-limited response includes
+Retry-After guidance. The application never automatically repeats publishing or
+photo-creation writes in response to a rate limit.
