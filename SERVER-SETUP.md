@@ -300,3 +300,25 @@ Category and condition review, complete ordered photo receipts, seller ownership
 checks, verified business policies, durable publish receipts, stale-save conflict
 protection, and Secure eBay cookies remain in place. Tests use isolated storage
 and mocked external services; validation does not create live eBay listings.
+
+## ISBN formatting and preparation diagnostics: version 2026.12.07 (1.1.4)
+
+ISBN fields and ISBNs identified in descriptions use compact numbers without
+spaces or dashes, preserving leading zeroes and a final ISBN-10 X. Formatting
+does not repair guessed digits or make an invalid checksum valid: the existing
+invalid-ISBN warning remains. Newly analyzed/prepared listings, edits, and loaded
+unposted batches receive the cleanup. Already posted listings are not rewritten.
+
+Category and condition lookups now report which request failed, the category,
+HTTP status and structured eBay error code/message in the app and server terminal.
+Credentials and tokens are redacted. A failed read-only metadata GET retries once
+for temporary server/connection failures; a rejected application token is renewed
+once. A seller authorization failure still requires reconnection. Rate limits
+are reported for manual retry; inventory, photo and publish writes are not retried
+by this change. Missing requirements still block preparation/publication instead
+of guessing a category or condition.
+
+After installing, retain the environment settings and full data directory, run
+npm ci and npm run build, restart, then refresh the browser and confirm version
+2026.12.07. Retry Prepare for eBay. If it still fails, the new message identifies
+the failing service and category; share that message rather than any credentials.

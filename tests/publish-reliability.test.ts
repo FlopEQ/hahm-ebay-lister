@@ -72,6 +72,14 @@ function stagedDependency(url: string): Response | undefined {
 }
 
 describe("listing preparation", () => {
+  it("returns compact ISBNs in reviewed specifics and description without changing the seller's condition",async()=>{
+    const raw={...input().listing,description:"ISBN: 0-8044-2957-X",item_specifics:{Brand:"Publisher",ISBN:"0 8044 2957 X"}};
+    const result=await prepareListing("token",raw);
+    expect(result.listing.description).toBe("ISBN: 080442957X");
+    expect(result.listing.item_specifics?.ISBN).toBe("080442957X");
+    expect(result.listing.ebay_condition).toBe("USED_GOOD");
+    expect(requests).toHaveLength(0);
+  });
   it("returns missing required facts as blank fields without inventing values", async () => {
     vi.mocked(categoryAspects).mockResolvedValueOnce([{ name: "Material", required: true, usage: "REQUIRED", values: ["Cotton"], mode: "SELECTION_ONLY", cardinality: "SINGLE", maxLength: 65 }]);
     const result = await prepareListing("token", { title: "Reviewed item", description: "Seller description", category_id: "267", ebay_condition: "USED_GOOD" });

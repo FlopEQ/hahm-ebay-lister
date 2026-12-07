@@ -25,4 +25,12 @@ describe("legacy listing review and ISBN warnings",()=>{
     expect(validateListing(item,{ebayConnected:false,ebayPolicies:null}).warnings.some(w=>w.message.startsWith("ISBN is invalid"))).toBe(true);
     expect(item.listing!.item_specifics!.ISBN).toBe("080442957");
   });
+  it("cleans existing unposted batches while keeping the reviewed condition and invalid-ISBN warning",()=>{
+    const original=group();original.listing!.item_specifics!.ISBN="0-87069-569-9";
+    original.listing!.description="ISBN: 0 87069 569 9";
+    const [reviewed]=normalizeSavedGroupListings([original]);
+    expect(reviewed.listing).toMatchObject({description:"ISBN: 0870695699",ebay_condition:"USED_GOOD",item_specifics:{ISBN:"0870695699"}});
+    expect(validateListing(reviewed,{ebayConnected:false,ebayPolicies:null}).warnings.some(w=>w.message.startsWith("ISBN is invalid"))).toBe(true);
+    expect(original.listing!.item_specifics!.ISBN).toBe("0-87069-569-9");
+  });
 });

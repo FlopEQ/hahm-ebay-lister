@@ -1240,7 +1240,7 @@ export async function prepareListing(accessToken: string, raw: ListingResult, im
   const issues = validateAspects(aspects, meta);
   if (!conditions.some(c => c.value === proposed)) issues.push("Choose a condition supported by this category.");
   const expiresAt = Date.now() + 23 * 60 * 60_000;
-  return { listing: prepared, review: { categoryId: catId, expiresAt, signature: signReview(catId, expiresAt) },
+  return { listing: cleanListingIdentifiers(prepared), review: { categoryId: catId, expiresAt, signature: signReview(catId, expiresAt) },
     preparation: { categories, conditions, aspects: meta.map(a => ({ name:a.name,required:a.required,usage:a.usage,values:a.values,mode:a.mode })), issues } };
 }
 
