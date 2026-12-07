@@ -1044,7 +1044,41 @@ export async function publishStagedOffer(accessToken: string, offerId: string): 
   if (!offer.ok || !offer.json?.sku) throw new Error("Could not verify this staged offer. Retry later.");
   return withSkuLock(String(offer.json.sku),() => withDeadline(240_000,() => publishVerifiedStagedOffer(accessToken,offerId)));
 }
-async function publishVerifiedStagedOffer(accessToken: string, offerId: string): Promise<PublishResult> {
+interface ReviewedPublishSnapshot { offer: Record<string,any>; inventory: Record<string,any> }
+const canonical = (value: unknown): string => {
+  const visit=(raw: any): any => Array.isArray(raw) ? raw.map(visit) : raw && typeof raw === "object"
+    ? Object.fromEntries(Object.keys(raw).sort().map(key=>[key,visit(raw[key])])) : raw;
+  return JSON.stringify(visit(value));
+};
+function aspectsSnapshot(aspects: any) {
+  return aspects && typeof aspects === "object" && !Array.isArray(aspects)
+    ? Object.fromEntries(Object.entries(aspects).map(([key,values])=>[key,Array.isArray(values) ? [...values].sort() : values])) : aspects;
+}
+function packageSnapshot(raw: any) {
+  if (!raw || typeof raw !== "object") return raw;
+  const numeric=(value: unknown) => typeof value === "string" || typeof value === "number" ? Number(value) : null;
+  return {packageType:raw.packageType || "",weight:{value:numeric(raw.weight?.value),unit:raw.weight?.unit},
+    dimensions:{length:numeric(raw.dimensions?.length),width:numeric(raw.dimensions?.width),height:numeric(raw.dimensions?.height),unit:raw.dimensions?.unit}};
+}
+function reviewedSnapshot(offer: any, inventory: any) {
+  const product=inventory?.product;
+  const ids=(value: any) => value === undefined ? [] : Array.isArray(value) ? [...value].sort() : value;
+  // Compare the actual numeric amount; rounding could hide an unreviewed change.
+  const price=Number(offer?.pricingSummary?.price?.value);
+  return {sku:offer?.sku,marketplaceId:offer?.marketplaceId,format:offer?.format,
+    categoryId:String(offer?.categoryId || ""),description:offer?.listingDescription,location:offer?.merchantLocationKey,
+    price,currency:typeof offer?.pricingSummary?.price?.currency === "string" ? offer.pricingSummary.price.currency.toUpperCase() : offer?.pricingSummary?.price?.currency,
+    policies:{fulfillment:offer?.listingPolicies?.fulfillmentPolicyId,payment:offer?.listingPolicies?.paymentPolicyId,returns:offer?.listingPolicies?.returnPolicyId},
+    title:product?.title,inventoryDescription:product?.description,images:product?.imageUrls,
+    aspects:aspectsSnapshot(product?.aspects),upc:ids(product?.upc),ean:ids(product?.ean),isbn:ids(product?.isbn),
+    brand:product?.brand || "",mpn:product?.mpn || "",condition:inventory?.condition,conditionDescription:inventory?.conditionDescription || "",
+    quantity:Number(inventory?.availability?.shipToLocationAvailability?.quantity),package:packageSnapshot(inventory?.packageWeightAndSize)};
+}
+function verifyReviewedSnapshot(expected: ReviewedPublishSnapshot,offer: any,inventory: any): void {
+  if (canonical(reviewedSnapshot(expected.offer,expected.inventory)) !== canonical(reviewedSnapshot(offer,inventory)))
+    throw new Error("The staged listing changed after review. Reload and review its price, condition, category, policies and photos before publishing.");
+}
+async function publishVerifiedStagedOffer(accessToken: string, offerId: string, expected?: ReviewedPublishSnapshot): Promise<PublishResult> {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(offerId)) throw new Error("Invalid offer ID.");
   const url = `${EBAY_INV_BASE}/offer/${encodeURIComponent(offerId)}`;
   const current = await ebayRequest(accessToken,"GET",url);
@@ -1084,6 +1118,7 @@ async function publishVerifiedStagedOffer(accessToken: string, offerId: string):
       !policies.paymentPolicies.some(p => p.id === selected?.paymentPolicyId) ||
       !policies.returnPolicies.some(p => p.id === selected?.returnPolicyId))
     throw new Error("A staged business policy is missing or unavailable. Review it before publication.");
+  if (expected) verifyReviewedSnapshot(expected,current.json,inventory.json);
   let response: EbayResp | undefined;
   try { response = await ebayRequest(accessToken,"POST",`${url}/publish`,{extraHeaders:CL}); } catch { /* reconcile */ }
   if (response?.ok && response.json?.listingId)
@@ -1305,5 +1340,5 @@ async function publishReviewedListing(accessToken: string, setup: AccountSetup, 
   if (!offerId) throw new Error("eBay did not return an offer ID. Retry to reconcile the saved draft.");
   if (!shouldPublish) return {success:true,sku,offerId,draft:true};
   await recordPendingPublish(input,offerId);
-  return publishVerifiedStagedOffer(accessToken,offerId);
+  return publishVerifiedStagedOffer(accessToken,offerId,{offer:offerBody,inventory:inventoryItem});
 }

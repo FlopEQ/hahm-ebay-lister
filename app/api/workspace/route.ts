@@ -22,6 +22,12 @@ const SKU_STATE_FILE = path.join(DATA_DIR, "sku-state.json");
 const PENDING_FILE = path.join(DATA_DIR, "workspace-transaction.json");
 const BATCH_ID = /^[A-Za-z0-9_-]+$/;
 const BATCH_CATEGORIES = new Set<BatchCategory>(["books", "dvd", "cd", "games", "other"]);
+// Saved batches include AI-sized photos, so the supported budget must remain
+// well above the former middleware 10 MiB limit. Hosts may choose a lower cap.
+const configuredBodyBytes = Number(process.env.WORKSPACE_MAX_BODY_BYTES);
+const MAX_WORKSPACE_BODY_BYTES = Number.isSafeInteger(configuredBodyBytes) &&
+  configuredBodyBytes >= 16 * 1024 * 1024 && configuredBodyBytes <= 1024 * 1024 * 1024
+  ? configuredBodyBytes : 512 * 1024 * 1024;
 
 interface BatchIndex {
   version: 1;
@@ -41,6 +47,46 @@ type WorkspaceAction =
   | "delete"
   | "clear"
   | "recover";
+
+interface WorkspaceRequestBody {
+  action?: WorkspaceAction;
+  batchId?: string;
+  name?: string;
+  archived?: boolean;
+  workspace?: unknown;
+  expectedRevision?: number;
+}
+class WorkspaceBodyTooLargeError extends Error {}
+
+async function readWorkspaceBody(req: NextRequest): Promise<WorkspaceRequestBody> {
+  const length = req.headers.get("content-length");
+  if (length !== null && !/^\d+$/.test(length)) throw new Error("Invalid content length.");
+  if (length !== null && Number(length) > MAX_WORKSPACE_BODY_BYTES) throw new WorkspaceBodyTooLargeError();
+  if (!req.body) throw new Error("Missing request body.");
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > MAX_WORKSPACE_BODY_BYTES) {
+        await reader.cancel();
+        throw new WorkspaceBodyTooLargeError();
+      }
+      chunks.push(chunk.value);
+    }
+  } finally { reader.releaseLock(); }
+  const body = JSON.parse(Buffer.concat(chunks,size).toString("utf8")) as WorkspaceRequestBody;
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid request.");
+  if (body.action !== undefined && !["list","load","save","create","rename","duplicate","archive","delete","clear","recover"].includes(body.action))
+    throw new Error("Invalid workspace action.");
+  if (body.batchId !== undefined && (typeof body.batchId !== "string" || !BATCH_ID.test(body.batchId))) throw new Error("Invalid batch ID.");
+  if (body.name !== undefined && typeof body.name !== "string") throw new Error("Invalid batch name.");
+  if (body.action === "save" && !normalizeWorkspace(body.workspace)) throw new Error("Invalid workspace data. Photos and groups must be present as arrays.");
+  return body;
+}
 
 class IndexUnavailableError extends Error {
   constructor() { super("The saved batch index cannot be read safely. Recover the batch index before saving; existing batch files have been retained."); }
@@ -88,7 +134,12 @@ function normalizeBatchCategory(value: unknown): BatchCategory {
 
 function normalizeWorkspace(raw: unknown): SavedWorkspace | null {
   const w = raw as Partial<SavedWorkspace> | null;
-  if (!w || w.version !== 1) return null;
+  if (!w || typeof w !== "object" || Array.isArray(w) || w.version !== 1 ||
+      !Array.isArray(w.photos) || !Array.isArray(w.groups) ||
+      (w.orphanIds !== undefined && (!Array.isArray(w.orphanIds) || w.orphanIds.some(id => typeof id !== "string"))) ||
+      w.groups.some(group => !group || typeof group !== "object" || Array.isArray(group) ||
+        typeof group.id !== "string" || typeof group.sku !== "string" || typeof group.name !== "string" ||
+        !Array.isArray(group.photoIds) || group.photoIds.some(id => typeof id !== "string"))) return null;
   return {
     version: 1,
     updatedAt: typeof w.updatedAt === "string" ? w.updatedAt : new Date().toISOString(),
@@ -96,8 +147,9 @@ function normalizeWorkspace(raw: unknown): SavedWorkspace | null {
     binPrefix: typeof w.binPrefix === "string" ? w.binPrefix : "",
     batchCategory: normalizeBatchCategory(w.batchCategory),
     step: w.step === "review" || w.step === "listings" ? w.step : "upload",
-    groups: Array.isArray(w.groups) ? w.groups : [],
-    orphanIds: Array.isArray(w.orphanIds) ? w.orphanIds : [],
+    groups: w.groups,
+    // Older version-one workspaces may not contain an orphan list.
+    orphanIds: w.orphanIds ?? [],
     skuStart: Number.isFinite(w.skuStart) ? Number(w.skuStart) : 0,
     aiUsage: normalizeAiUsage(w.aiUsage),
   };
@@ -399,27 +451,21 @@ async function createBatch(name?: string): Promise<SavedBatchRecord> {
 export async function POST(req: NextRequest) {
   const denied = guardApiRequest(req);
   if (denied) return denied;
+  // Never hold the global storage lock while waiting on a client's network
+  // stream. Other tabs and photo uploads must remain usable during large saves.
+  let body: WorkspaceRequestBody;
+  try { body = await readWorkspaceBody(req); }
+  catch (error) {
+    if (error instanceof WorkspaceBodyTooLargeError)
+      return NextResponse.json({ok:false,error:`This saved batch exceeds the server's ${Math.floor(MAX_WORKSPACE_BODY_BYTES / 1024 / 1024)} MiB request limit. Split it into smaller batches.`},{status:413});
+    return NextResponse.json({ok:false,error:error instanceof Error && !(error instanceof SyntaxError) ? error.message : "Invalid request."},{status:400});
+  }
   ensurePhotoCleanupStarted(DATA_DIR);
-  try { return await withWorkspaceLock(() => workspaceRequest(req),DATA_DIR); }
+  try { return await withWorkspaceLock(() => workspaceRequest(body),DATA_DIR); }
   catch (error) { return storageError(error); }
 }
 
-async function workspaceRequest(req: NextRequest) {
-
-  let body: {
-    action?: WorkspaceAction;
-    batchId?: string;
-    name?: string;
-    archived?: boolean;
-    workspace?: unknown;
-    expectedRevision?: number;
-  };
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ ok: false, error: "Invalid request." }, { status: 400 });
-  }
-
+async function workspaceRequest(body: WorkspaceRequestBody) {
   try {
     if (!body || typeof body !== "object") return NextResponse.json({ok:false,error:"Invalid request."},{status:400});
     const action = body.action || "load";

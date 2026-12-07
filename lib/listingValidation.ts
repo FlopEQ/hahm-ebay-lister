@@ -1,6 +1,6 @@
 import { validIsbn } from "@/lib/ebay/identifiers";
 import { cleanIsbnValue } from "@/lib/listingCleanup";
-import { isPlaceholderValue } from "@/lib/ebay/aspects";
+import { isPlaceholderValue, splitAspectValues } from "@/lib/ebay/aspects";
 import { SIZE_REQUIRED_CATEGORIES } from "@/lib/categories";
 import { ebayPhotoIds } from "@/lib/photoSelection";
 import type { EbayPolicyOptions, ItemGroup, ListingValidation, ValidationIssue } from "@/lib/types";
@@ -51,6 +51,19 @@ export function validateListing(
     if (!(listing.ebay_condition || listing.condition)?.trim()) issues.push(issue("error", "Condition is missing."));
     if (SIZE_REQUIRED_CATEGORIES.has(listing.category ?? "") && !listing.size?.trim()) {
       issues.push(issue("error", "Required apparel size is missing."));
+    }
+    // Preparation issues are only a snapshot. Validate the seller's CURRENT
+    // edits against current metadata so corrected fields become ready immediately.
+    if (opts.ebayConnected && group.ebayPreparation) {
+      for (const aspect of group.ebayPreparation.aspects) {
+        const value=listing.item_specifics?.[aspect.name];
+        const values=splitAspectValues(value);
+        if (aspect.required && !values.length)
+          issues.push(issue("error", `Enter ${aspect.name}.`));
+
+      }
+      if (!group.ebayPreparation.conditions.some(condition=>condition.value === listing.ebay_condition))
+        issues.push(issue("error", "Choose a condition supported by this category."));
     }
     const isbn=Object.entries(listing.item_specifics ?? {}).find(([key])=>key.trim().toLowerCase()==="isbn")?.[1];
     if (typeof isbn === "string" && isbn.trim() && !isPlaceholderValue(isbn) &&

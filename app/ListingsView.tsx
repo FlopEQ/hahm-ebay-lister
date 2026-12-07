@@ -9,6 +9,7 @@ import {
 } from "@/lib/export";
 import { apiPost } from "@/lib/api-client";
 import { printInventoryLabels } from "@/lib/labelPrint";
+import { listingConditionControl, listingConditionPatch, isCurrentStagedOffer, type StagedAction } from "@/lib/listing-workflow";
 import { validateListing } from "@/lib/listingValidation";
 import { formatAiCost } from "@/lib/model-preferences";
 import type {
@@ -21,14 +22,6 @@ import type {
   StagedOffer,
 } from "@/lib/types";
 
-const CONDITIONS: { value: string; label: string }[] = [
-  { value: "NEW_WITH_TAGS", label: "New with tags" },
-  { value: "NEW_NO_TAGS", label: "New without tags" },
-  { value: "EXCELLENT", label: "Excellent" },
-  { value: "VERY_GOOD", label: "Very good" },
-  { value: "GOOD", label: "Good" },
-  { value: "FAIR", label: "Fair" },
-];
 
 async function readJson(res: Response): Promise<any> {
   const text = await res.text();
@@ -67,10 +60,11 @@ interface ListingsViewProps {
   onSaveDraft: (groupId: string) => void;
   onPost: (groupId: string) => void;
   onPostAll: (groupIds?: string[]) => void;
+  onStagedOfferAction: (action:StagedAction, offer:StagedOffer) => Promise<void>;
   onBack: () => void;
 }
 
-function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
+function StagedOffersPanel({ ebayConnected,groups,onStagedOfferAction }: { ebayConnected: boolean;groups:ItemGroup[];onStagedOfferAction:ListingsViewProps["onStagedOfferAction"] }) {
   const [offers, setOffers] = useState<StagedOffer[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -109,13 +103,12 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
     void refresh();
   }, [refresh]);
 
-  const runAction = async (action: "publish" | "delete", offerId: string) => {
-    setBusyId(offerId);
+  const runAction = async (action: StagedAction, offer: StagedOffer) => {
+    if (busyId !== null || loading) return;
+    setBusyId(offer.offerId);
     setError(null);
     try {
-      const res = await apiPost("/api/ebay/staged-offers", { action, offerId });
-      const data = (await readJson(res)) as { success?: boolean; error?: string };
-      if (!data.success) throw new Error(data.error || "eBay rejected the request.");
+      await onStagedOfferAction(action,offer);
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -170,11 +163,12 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
                   <td>{offer.offerId}</td>
                   <td>
                     <div className="table-actions">
+                      {isCurrentStagedOffer(groups,offer) ? <>
                       <button
                         type="button"
                         className="btn-ghost"
                         disabled={busyId !== null || loading}
-                        onClick={() => void runAction("publish", offer.offerId)}
+                        onClick={() => void runAction("publish", offer)}
                       >
                         Publish
                       </button>
@@ -182,10 +176,11 @@ function StagedOffersPanel({ ebayConnected }: { ebayConnected: boolean }) {
                         type="button"
                         className="btn-ghost danger"
                         disabled={busyId !== null || loading}
-                        onClick={() => void runAction("delete", offer.offerId)}
+                        onClick={() => void runAction("delete", offer)}
                       >
                         Delete
                       </button>
+                      </> : <span className="field-hint">Open the saved batch containing this offer to publish or delete it.</span>}
                     </div>
                   </td>
                 </tr>
@@ -239,6 +234,7 @@ function BulkEditTable({
           <tbody>
             {editable.map((group) => {
               const listing = group.listing!;
+              const conditionControl=listingConditionControl(group);
               return (
                 <tr key={group.id}>
                   <td>
@@ -269,10 +265,14 @@ function BulkEditTable({
                   </td>
                   <td>
                     <select
-                      value={listing.condition ?? "GOOD"}
-                      onChange={(e) => onEdit(group.id, { condition: e.target.value })}
+                      aria-label={`Condition ${group.sku}`}
+                      value={conditionControl.value}
+                      onChange={(e) => onEdit(group.id, listingConditionPatch(group,e.target.value))}
                     >
-                      {CONDITIONS.map((c) => (
+                      <option value="">Choose condition</option>
+                      {conditionControl.value && !conditionControl.options.some(c=>c.value === conditionControl.value) &&
+                        <option value={conditionControl.value}>Unsupported condition: {conditionControl.value}</option>}
+                      {conditionControl.options.map((c) => (
                         <option key={c.value} value={c.value}>
                           {c.label}
                         </option>
@@ -377,6 +377,7 @@ export function ListingsView({
   onSaveDraft,
   onPost,
   onPostAll,
+  onStagedOfferAction,
   onBack,
 }: ListingsViewProps) {
   const [filter, setFilter] = useState<"all" | "problems" | "ready">("all");
@@ -490,7 +491,7 @@ export function ListingsView({
         </div>
       )}
 
-      <StagedOffersPanel ebayConnected={ebayConnected} />
+      <StagedOffersPanel ebayConnected={ebayConnected} groups={groups} onStagedOfferAction={onStagedOfferAction} />
 
       <BulkEditTable
         groups={groups}

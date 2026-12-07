@@ -1,5 +1,5 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { link, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { MAX_EBAY_PHOTOS } from "../photoSelection";
 import type { PublishInput, PublishResult } from "./publish";
@@ -147,45 +147,66 @@ export async function withPublishOperation(
   });
 }
 
-export async function withSkuLock<T>(sku: string, run: () => Promise<T>): Promise<T> {
-  const dir = operationDir();
-  await mkdir(dir,{recursive:true});
-  // Cookie receipts are account-scoped, but the lock is shared across browsers:
-  // two cookies may belong to the same seller. Serialize that SKU conservatively.
-  const lockFile = path.join(dir, `${createHash("sha256").update(sku).digest("hex")}.lock`);
-  let lock;
-  try { lock = await open(lockFile, "wx"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      // Recover only a lock left by a process that no longer exists. An active
-      // owner is never unlocked merely because a request has taken a long time.
-      let recovery;
-      try { recovery = await open(`${lockFile}.recovery`,"wx"); }
-      catch { throw new Error("A save for this SKU is already recovering. Wait before retrying."); }
-      try {
-        let owner;
-        try { owner = JSON.parse(await readFile(lockFile,"utf8")); } catch { /* fail closed */ }
-        let dead = false;
-        if (Number.isInteger(owner?.pid) && owner.pid > 0) {
-          try { process.kill(owner.pid,0); }
-          catch (e) { dead = (e as NodeJS.ErrnoException).code === "ESRCH"; }
-        }
-        if (!dead) throw new Error("A save for this SKU is already running. Wait for it to finish before retrying.");
-        await unlink(lockFile);
-        lock = await open(lockFile,"wx");
-      } finally {
-        await recovery.close();
-        await unlink(`${lockFile}.recovery`).catch(() => {});
-      }
-    } else {
-      throw error;
-    }
-  }
+type SkuLockOwner = {pid:number;token:string};
+const lockRepairMessage = "The SKU save lock is unreadable. Stop all app processes, back up the data directory, and have an administrator remove the unreadable lock before restarting. Do not remove a lock while the app is running.";
+async function skuLockOwner(file: string): Promise<SkuLockOwner | undefined> {
+  let text: string;
+  try { text=await readFile(file,"utf8"); }
+  catch(error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;throw error; }
   try {
-    await lock.writeFile(JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
-    return await run();
-  } finally {
-    await lock.close();
-    await unlink(lockFile).catch(() => {});
-  }
+    const raw=JSON.parse(text);
+    if (!Number.isSafeInteger(raw?.pid) || raw.pid <= 0) throw new Error();
+    if (typeof raw.token === "string" && /^[a-f0-9-]{36}$/.test(raw.token)) return {pid:raw.pid,token:raw.token};
+    // Old complete owners remain recoverable; their unchanged bytes supply a stable identity.
+    if (raw.token === undefined && typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt))
+      return {pid:raw.pid,token:createHash("sha256").update(text).digest("hex")};
+  } catch { /* An unreadable owner cannot be assumed dead. */ }
+  throw new Error(`${lockRepairMessage} Lock: ${file}`);
+}
+function skuOwnerDead(owner: SkuLockOwner): boolean {
+  try { process.kill(owner.pid,0);return false; }
+  catch(error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+}
+async function releaseSkuLock(file: string, owner: SkuLockOwner): Promise<void> {
+  const current=await skuLockOwner(file);
+  if (current?.pid === owner.pid && current.token === owner.token) await unlink(file);
+}
+async function acquireSkuLock(file: string,owner: SkuLockOwner,depth=0): Promise<()=>Promise<void>> {
+  if (depth >= 8) throw new Error("SKU lock recovery was repeatedly interrupted. Stop the app and ask an administrator to inspect the recovery locks before retrying.");
+  const candidate=`${file}.${owner.token}.tmp`;
+  const output=await open(candidate,"wx",0o600);
+  try { try {await output.writeFile(JSON.stringify(owner));await output.sync();} finally {await output.close();} }
+  catch(error) {await unlink(candidate).catch(()=>{});throw error;}
+  try {
+    for (let attempt=0;attempt<3;attempt++) {
+      try {
+        // Publish only a complete durable owner, never an empty visible lock.
+        await link(candidate,file);
+        return ()=>releaseSkuLock(file,owner);
+      } catch(error) {if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;}
+      const observed=await skuLockOwner(file);
+      if (!observed) continue;
+      if (!skuOwnerDead(observed)) throw new Error("A save for this SKU is already running. Wait for it to finish before retrying.");
+      // Recovery ownership is complete too. A dead recovery owner can itself be
+      // recovered under a token-bound gate; unrelated/active owners are never deleted.
+      const recoveryFile=path.join(path.dirname(file),`${createHash("sha256").update(`${path.basename(file)}:${observed.token}`).digest("hex")}.sku-recovery`);
+      const releaseRecovery=await acquireSkuLock(recoveryFile,owner,depth+1);
+      try {
+        const current=await skuLockOwner(file);
+        if (current?.pid === observed.pid && current.token === observed.token && skuOwnerDead(current)) await unlink(file);
+      } finally {await releaseRecovery();}
+    }
+    throw new Error("This SKU's save lock changed during recovery. Retry after the current save finishes.");
+  } finally {await unlink(candidate).catch(()=>{});}
+}
+export async function withSkuLock<T>(sku: string, run: () => Promise<T>): Promise<T> {
+  const dir=operationDir();await mkdir(dir,{recursive:true});
+  // SKU-wide serialization is intentionally shared across account cookies.
+  const file=path.join(dir,`${createHash("sha256").update(sku).digest("hex")}.lock`);
+  // Old app versions used an ownerless fixed gate; no process ownership can
+  // be proven for it, so mixed-version recovery must not race that old code.
+  try {await readFile(`${file}.recovery`);throw new Error(`${lockRepairMessage} Lock: ${file}.recovery`);}
+  catch(error) {if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;}
+  const release=await acquireSkuLock(file,{pid:process.pid,token:randomUUID()});
+  try {return await run();} finally {await release();}
 }

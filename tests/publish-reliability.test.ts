@@ -61,7 +61,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 const writes = () => requests.filter(r => r.method !== "GET");
-const staged = (status = "UNPUBLISHED") => ({ sku: "BIN-12", status, categoryId: "267", format: "FIXED_PRICE",
+const staged = (status = "UNPUBLISHED") => ({ sku: "BIN-12", marketplaceId: "EBAY_US", status, categoryId: "267", format: "FIXED_PRICE",
   pricingSummary: { price: { value: "24.35", currency: "USD" } }, listingDescription: "Exact reviewed description",
   listingPolicies: setup, merchantLocationKey: setup.locationKey });
 function stagedDependency(url: string): Response | undefined {
@@ -416,5 +416,62 @@ describe("verified seller scope migration", () => {
     expect(await withPublishOperation({...draft,accountScope:"verified-seller-one",legacyAccountScopes:[legacyScope]},false,restage))
       .toMatchObject({offerId:"current-draft"});
     expect(restage).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("reviewed snapshot verification before direct publication",()=>{
+  function remoteState(mutate:(offer:any,inventory:any)=>void) {
+    let storedInventory:any,storedOffer:any;
+    handler=(url,method,body)=>{
+      if(url.includes("/return_policy"))return response({returnPolicies:[{returnPolicyId:"ret"},{returnPolicyId:"ret-2"}]});
+      if(url.includes("/inventory_item/")) {
+        if(method === "PUT") {storedInventory=structuredClone(body);return new Response(null,{status:204});}
+        if(!storedInventory)return response({},404);
+        const inventory=structuredClone(storedInventory),offer=structuredClone(storedOffer);
+        mutate(offer,inventory);return response(inventory);
+      }
+      if(url.endsWith("/offer") && method === "POST") {storedOffer={...structuredClone(body),status:"UNPUBLISHED",offerId:"offer-1"};return response({offerId:"offer-1"},201);}
+      if(url.endsWith("/offer/offer-1") && method === "GET") {
+        const inventory=structuredClone(storedInventory),offer=structuredClone(storedOffer);
+        mutate(offer,inventory);return response(offer);
+      }
+      if(url.endsWith("/publish") && method === "POST")return response({listingId:"live-1"});
+      if(url.includes("/location/"))return stagedDependency(url)!;
+      return defaultHandler(url,method);
+    };
+  }
+  const changes:Record<string,(offer:any,inventory:any)=>void>={
+    price:offer=>{offer.pricingSummary.price.value="0.01";},
+    fractionalPrice:offer=>{offer.pricingSummary.price.value="24.354";},
+    currency:offer=>{offer.pricingSummary.price.currency="EUR";},
+    category:offer=>{offer.categoryId="280";},
+    policies:offer=>{offer.listingPolicies.returnPolicyId="ret-2";},
+    origin:offer=>{offer.merchantLocationKey="another-origin";},
+    title:(_offer,inventory)=>{inventory.product.title="Another valid book title";},
+    description:(offer,inventory)=>{offer.listingDescription="Externally edited description";inventory.product.description=offer.listingDescription;},
+    condition:(_offer,inventory)=>{inventory.condition="USED_VERY_GOOD";},
+    notes:(_offer,inventory)=>{inventory.conditionDescription="No flaws";},
+    cover:(_offer,inventory)=>{inventory.product.imageUrls.reverse();},
+    specifics:(_offer,inventory)=>{inventory.product.aspects.Edition=["First Edition"];},
+    identifiers:(_offer,inventory)=>{inventory.product.isbn=["9780306406157"];},
+    weight:(_offer,inventory)=>{inventory.packageWeightAndSize.weight.value=2;},
+    quantity:(_offer,inventory)=>{inventory.availability.shipToLocationAvailability.quantity=0;},
+  };
+  it.each(Object.keys(changes))("blocks an observed %s change before a publish POST",async field=>{
+    vi.mocked(acceptedConditionIds).mockResolvedValue(new Set([5000,4000]));
+    remoteState(changes[field]);
+    await expect(publishListing("token",setup,input())).rejects.toThrow(/changed after review/i);
+    expect(requests.filter(r=>r.method === "POST" && r.url.endsWith("/publish"))).toHaveLength(0);
+  });
+  it("accepts equivalent decimal numbers and unordered specific values without changing reviewed content",async()=>{
+    remoteState((offer,inventory)=>{
+      offer.pricingSummary.price.value="24.350";
+      inventory.product.aspects={Author:["Grace","Ada"],Brand:["Seller Brand"]};
+      inventory.packageWeightAndSize.weight.value="20";
+      inventory.packageWeightAndSize.dimensions.length="13";
+    });
+    expect(await publishListing("token",setup,input())).toMatchObject({success:true,listingId:"live-1"});
+    expect(requests.filter(r=>r.method === "POST" && r.url.endsWith("/publish"))).toHaveLength(1);
   });
 });

@@ -120,7 +120,7 @@ and the Windows Caddy executable are excluded. Your original project files are u
 
 Back up `.env` and the persistent data directory securely. Saved batches and operation receipts require
 writable persistent storage; this package does not add cloud background drafting or multi-server coordination.
-The code passed 335 automated tests, TypeScript checks, and a production build before packaging.
+Release verification includes automated tests, TypeScript checks, and a production build.
 Production response headers and all rendered script nonces were also verified on a running copy.
 This release includes Anthropic SDK 0.132.1, Next.js 15.5.27, sharp 0.35.5,
 source-map-js 1.2.2, and Vitest 4.1.11. The dependency audit reported zero known
@@ -252,3 +252,51 @@ request-size limits; this source change cannot override a provider's hard limit.
 
 This fix is scoped to workspace body size. It does not claim to diagnose or fix
 unrelated invalid Server Reference ID requests shown in older server logs.
+
+## Reviewed publishing and workflow fixes: version 2026.12.06 (1.1.3)
+
+Back up your environment settings and complete data directory. Install the full
+release, run npm ci and npm run build, restart, and refresh all browser tabs.
+Confirm Version 2026.12.06 appears above the batch controls.
+
+This release addresses nine issues:
+
+1. Direct publication compares the final fetched offer and inventory with the
+   reviewed values. Observed changes stop publication for another review. This
+   detects changes already visible to the app; eBay does not provide an atomic
+   compare-and-publish transaction that can prevent every external editing race.
+2. Workspace request bodies are read before acquiring the shared storage lock,
+   so a slow upload no longer blocks unrelated batch operations while arriving.
+3. Missing or malformed required workspace collections are rejected instead of
+   silently loading or saving an empty batch. Revision checks and recovery remain.
+4. New SKU locks publish complete owner records atomically. Recovery checks owner
+   identity and process liveness, including interrupted recovery attempts.
+5. Adding an item after deleting another chooses an unused SKU.
+6. Bulk condition editing uses the reviewed category's exact eBay conditions,
+   matching the listing card and retaining seller control of the condition.
+7. Ready-to-post validation checks current required specifics and supported
+   conditions rather than relying on stale preparation messages.
+8. Confirmed staged-offer publication/deletion updates matching saved-batch items.
+   The manager lists all account offers, but actions require an exact offer and
+   SKU match in the loaded batch. Open the owning batch first; offers from other
+   batches cannot be changed while leaving their saved status out of date.
+9. Inventory label printing runs through a trusted load handler, retaining the
+   nonce-based browser security policy. Allow pop-ups for this app to print.
+
+Workspace bodies have a default 512 MiB application limit. To set a smaller
+server limit, use WORKSPACE_MAX_BODY_BYTES (16 MiB through 1 GiB); invalid values use
+the default. A proxy or hosting provider can still impose a smaller independent
+limit. The production regression continues to test saving and reloading a batch
+larger than 10 MiB, including after a restart.
+
+An unreadable ownerless lock left by an older build cannot be safely declared
+inactive automatically. If the app identifies one, stop every app instance
+sharing that data directory, back up the full data directory, and verify the
+affected item's current status on eBay before moving only the named lock files
+aside. Keep all operation and ownership JSON receipts. Restart and review the
+item before retrying. Never remove a lock while another app process is running.
+
+Category and condition review, complete ordered photo receipts, seller ownership
+checks, verified business policies, durable publish receipts, stale-save conflict
+protection, and Secure eBay cookies remain in place. Tests use isolated storage
+and mocked external services; validation does not create live eBay listings.

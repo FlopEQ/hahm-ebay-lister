@@ -14,6 +14,7 @@ import { downloadFile } from "@/lib/export";
 import { photoFingerprintSource } from "@/lib/photo-fingerprint";
 import { processPhotoIntake } from "@/lib/photo-intake";
 import { rotateImageData } from "@/lib/rotateImage";
+import { nextGroupSku, applyConfirmedStagedResult, confirmStagedResult, isCurrentStagedOffer, type StagedAction } from "@/lib/listing-workflow";
 import { buildSku } from "@/lib/sku";
 import { chunkImagesForUpload, recoverPhotoUploads, type PhotoUpload } from "@/lib/uploadBatches";
 import { cleanListingIdentifiers } from "@/lib/listingCleanup";
@@ -35,6 +36,7 @@ import type {
   SavedBatchRecord,
   SavedWorkspace,
   SortResponse,
+  StagedOffer,
   WorkspaceStep,
 } from "@/lib/types";
 
@@ -610,7 +612,7 @@ export default function Home() {
       ...prev,
       {
         id: newId(),
-        sku: buildSku(binPrefix, skuStart + prev.length),
+        sku: nextGroupSku(prev,binPrefix,skuStart),
         name: `new-item-${prev.length + 1}`,
         photoIds: [],
         status: "idle",
@@ -833,6 +835,37 @@ export default function Home() {
       await postGroup(id);
     }
   };
+
+  const runStagedOfferAction = useCallback(async (action:StagedAction, offer:StagedOffer) => {
+    if (!ebayConnected || workspaceProblem || batchNavigationRef.current || importingRef.current || sendingRef.current.size || aiCallsRef.current)
+      throw new Error("Finish the current work or resolve saved-batch errors before changing staged offers.");
+    if (!isCurrentStagedOffer(groupsRef.current,offer))
+      throw new Error("Open the saved batch containing this staged offer before publishing or deleting it.");
+    // Synchronous navigation lock blocks double clicks and batch switches while
+    // this account's confirmed offer result is reconciled with this snapshot.
+    batchNavigationRef.current=true;setBatchBusy(true);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    const batchId=activeBatchId;
+    const persistCurrent = async () => {
+      if (!batchId) throw new Error("Load a saved batch before synchronizing this staged offer.");
+      const saved=await readJson(await saveBatch({action:"save",batchId,name:batchName,workspace:{
+        version:1,updatedAt:new Date().toISOString(),photos,binPrefix,batchCategory,step,
+        groups:safeWorkspaceGroups(groupsRef.current),orphanIds,skuStart,aiUsage:aiUsageRef.current,
+      }}));
+      if (!saved.ok) throw new Error(saved.error || "The confirmed eBay result could not be saved. Keep these browser edits and reload staged offers.");
+    };
+    try {
+      // Discover a stale local revision before making any remote change.
+      await persistCurrent();
+      const result=await readJson(await apiPost("/api/ebay/staged-offers",{action,offerId:offer.offerId}));
+      if (!result.success) throw new Error(result.error || "eBay rejected the staged-offer request.");
+      confirmStagedResult(action,offer,result);
+      const synced=applyConfirmedStagedResult(groupsRef.current,action,offer,result);
+      groupsRef.current=synced;setGroups(synced);
+      // A failed/conflicting save must not revert this confirmed remote outcome.
+      await persistCurrent();
+    } finally {batchNavigationRef.current=false;setBatchBusy(false);}
+  },[ebayConnected,workspaceProblem,activeBatchId,batchName,photos,binPrefix,batchCategory,step,orphanIds,skuStart,saveBatch]);
 
   const refreshBatchList = async () => {
     const res = await apiPost("/api/workspace", { action: "list" });
@@ -1152,6 +1185,7 @@ export default function Home() {
           onSaveDraft={saveDraftGroup}
           onPost={postGroup}
           onPostAll={postAll}
+          onStagedOfferAction={runStagedOfferAction}
           onBack={() => setStep("review")}
         />
       )}

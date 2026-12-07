@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
+import { request as httpRequest } from "node:http";
 import { mkdtemp, readFile, writeFile, mkdir, stat, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -87,6 +88,30 @@ function assertApiHeaders(response) {
   assert.equal(response.headers.get("x-frame-options"), "DENY", "Static frame protection must remain");
 }
 
+async function assertSlowUploadDoesNotLockStorage() {
+  const upload = httpRequest(base + "/api/workspace", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-app-secret": accessCode },
+  });
+  const completed = new Promise((resolve, reject) => {
+    upload.on("response", response => { response.resume(); response.on("end", () => resolve(response.statusCode)); });
+    upload.on("error", reject);
+  });
+  // Observe rejection immediately even if the independent request is pending.
+  completed.catch(() => {});
+  upload.setTimeout(20_000, () => upload.destroy(new Error("Slow-upload regression timed out")));
+  upload.write('{"action":');
+  await delay(200);
+  try {
+    const started = Date.now();
+    const independent = await request({ action: "list" });
+    assert.equal(independent.response.status, 200, "An arriving body must not lock unrelated batch requests");
+    assert.ok(Date.now() - started < 10_000, "An unrelated request must finish before the storage-lock timeout");
+  } finally {
+    upload.end('"list"}');
+    assert.equal(await completed, 200, "The slow request must complete normally once its body arrives");
+  }
+}
+
 async function makeWorkspace() {
   // A valid noisy JPEG approximates a detailed photo; the payload is photo data,
   // not arbitrary padding. Reused image bytes make fixture generation bounded.
@@ -140,6 +165,7 @@ try {
 
   const initial = await request({action:"create",name:"Large production regression"});
   assert.equal(initial.response.status,200); assert.equal(initial.data.batch.revision,1);
+  await assertSlowUploadDoesNotLockStorage();
   const id=initial.data.batch.id;
   requestBody.batchId=id;
   payloadBytes=Buffer.byteLength(JSON.stringify(requestBody));
@@ -158,6 +184,9 @@ try {
   const malformed=await request(JSON.stringify({...requestBody,expectedRevision:2}).slice(0,-1));
   assert.equal(malformed.response.status,400);
   assert.equal(hash(await readFile(file,"utf8")),diskBefore,"Malformed oversized JSON must not change the batch");
+  const incomplete=await request({action:"save",batchId:id,expectedRevision:2,workspace:{version:1}});
+  assert.equal(incomplete.response.status,400,"Incomplete workspace collections must be rejected");
+  assert.equal(hash(await readFile(file,"utf8")),diskBefore,"Incomplete workspace must not erase saved photos or groups");
 
   const loaded=await request({action:"load",batchId:id});
   assert.equal(loaded.response.status,200);assert.equal(loaded.data.batch.revision,2);
@@ -170,7 +199,7 @@ try {
   assert.equal(snapshot(restarted.data.batch.workspace),expected,"Server restart must preserve the entire batch");
   assert.ok(!/Request body exceeded/i.test(logs),"Production server must not emit middleware body-truncation warnings");
   result={passed:true,payloadBytes,mebibytes:Number((payloadBytes/MiB).toFixed(2)),photos:workspace.photos.length,
-    revision:restarted.data.batch.revision,checks:["unauthorized large request rejected without writes","save/reload byte integrity","stale revision protection","malformed JSON protection","restart durability","HTML CSP nonces","static security headers","no middleware truncation warnings"],
+    revision:restarted.data.batch.revision,checks:["unauthorized large request rejected without writes","slow arriving body does not lock storage","save/reload byte integrity","stale revision protection","malformed JSON protection","incomplete workspace cannot erase saved data","restart durability","HTML CSP nonces","static security headers","no middleware truncation warnings"],
     workspaceHash:expected,scratch};
 } finally {
   await stopServer();

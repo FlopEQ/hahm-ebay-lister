@@ -67,7 +67,10 @@ export function printInventoryLabels(labels: LabelPrintInput[]): void {
   const printable = labels.filter((l) => l.sku.trim());
   if (printable.length === 0) return;
   const win = window.open("", "_blank", "width=480,height=720");
-  if (!win) return;
+  if (!win) {
+    window.alert("Allow pop-ups for this app, then try printing the label again.");
+    return;
+  }
 
   const title = printable.length === 1 ? printable[0].sku : `${printable.length} labels`;
   const body = `
@@ -156,21 +159,24 @@ export function printInventoryLabels(labels: LabelPrintInput[]): void {
 </head>
 <body>
   ${printable.map(labelMarkup).join("\n")}
-  <script>
-    window.addEventListener("load", () => {
-      window.focus();
-      window.print();
-    });
-  </script>
 </body>
 </html>`;
 
   try {
     win.document.open();
+    // about:blank inherits our nonce-based CSP. Invoke print from this trusted
+    // handler instead of writing an inline script without a nonce. Register
+    // after document.open(), which clears the popup's previous event listeners.
+    win.addEventListener("load", () => {
+      if (win.closed) return;
+      win.focus();
+      win.print();
+    }, { once: true });
     win.document.write(body);
     win.document.close();
   } catch {
-    win.location.href = `data:text/html;charset=utf-8,${encodeURIComponent(body)}`;
+    win.close();
+    window.alert("Could not open the label for printing. Allow pop-ups for this app and try again.");
   }
 }
 
