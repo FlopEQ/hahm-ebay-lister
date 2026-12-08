@@ -68,6 +68,16 @@ export function splitAspectValues(v: unknown, maxLen = MAX_ASPECT_VALUE_LEN): st
   return flat;
 }
 
+// Punctuation in a title, publisher or other single free-text value is part
+// of the value, not evidence of a list ("War and Peace", "Simon & Schuster").
+export function prepareAspectValues(value: unknown, meta?: AspectMeta): string[] {
+  if (meta?.mode === "FREE_TEXT" && meta.cardinality === "SINGLE" && typeof value === "string") {
+    const cleaned = cleanAspectValue(value, meta.maxLength);
+    return cleaned ? [cleaned] : [];
+  }
+  return splitAspectValues(value, meta?.maxLength);
+}
+
 // Cap how many values a MULTI aspect carries — enough to keep real data
 // ("Casual, Travel, Workwear") without letting a rambling model response
 // turn one aspect into a paragraph.

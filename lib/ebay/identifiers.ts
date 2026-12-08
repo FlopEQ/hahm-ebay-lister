@@ -55,7 +55,7 @@ export function validIsbn(raw: string): string | null {
       ? code
       : null;
   }
-  if (/^\d{9}[\dX]$/.test(code)) {
+  if (/^\d{9}[\dX]$/.test(code) && !isAllZeros(code)) {
     let sum = 0;
     for (let i = 0; i < 10; i++) {
       const c = code[i] === "X" ? 10 : Number(code[i]);

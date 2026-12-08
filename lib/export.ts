@@ -1,4 +1,5 @@
 import type { ItemGroup, ListingResult } from "@/lib/types";
+import { applyListingEdit, listingSize } from "./listing-workflow";
 
 function priceNumber(value: ListingResult["suggested_price"]): string {
   const n = typeof value === "string" ? parseFloat(value) : value;
@@ -7,7 +8,7 @@ function priceNumber(value: ListingResult["suggested_price"]): string {
 
 function csvCell(value: unknown): string {
   const raw = value == null ? "" : String(value);
-  const s = /^[\s]*[=+@-]/.test(raw) ? "'" + raw : raw;
+  const s = /^[\s]*[=+@-]/.test(raw) ? "\'" + raw : raw;
   // Always quote and escape embedded quotes so commas/newlines stay safe.
   return `"${s.replace(/"/g, '""')}"`;
 }
@@ -20,9 +21,9 @@ const CSV_COLUMNS: { header: string; get: (l: ListingResult) => string }[] = [
   { header: "Item Type", get: (l) => l.item_type ?? "" },
   {
     header: "Color",
-    get: (l) => (Array.isArray(l.color) ? l.color.join(", ") : (l.color ?? "")),
+    get: (l) => (Array.isArray(l.color) ? l.color.join(", ") : l.color ?? ""),
   },
-  { header: "Size", get: (l) => l.size ?? "" },
+  { header: "Size", get: listingSize },
   { header: "Material", get: (l) => l.material ?? "" },
   { header: "Category Hint", get: (l) => l.category_hint ?? "" },
   { header: "Description", get: (l) => l.description ?? "" },
@@ -54,7 +55,7 @@ export function listingsToCsv(groups: ItemGroup[]): string {
 export function listingsToJson(groups: ItemGroup[]): string {
   const payload = groups
     .filter((g) => g.listing)
-    .map((g) => ({ sku: g.sku, folder: g.name, ...g.listing }));
+    .map((g) => ({ sku: g.sku, folder: g.name, ...applyListingEdit(g.listing!,{item_specifics:g.listing!.item_specifics}) }));
   return JSON.stringify(payload, null, 2);
 }
 

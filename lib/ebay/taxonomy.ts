@@ -1,4 +1,5 @@
 import { boundedFetch } from "@/lib/network";
+import { metadataHttpFailure, metadataUnavailable, readMetadata } from "./metadata-request";
 // eBay Taxonomy API: resolve the correct LEAF category and its REQUIRED item
 // specifics (aspects) with valid values — instead of guessing from a static map.
 //
@@ -20,7 +21,7 @@ import {
   EBAY_CATEGORY_TREE_ID,
   EBAY_TOKEN_URL,
   basicAuthHeader,
-  getEbayAppCreds,
+  getEbayCreds,
 } from "./config";
 
 export type AspectMode = "FREE_TEXT" | "SELECTION_ONLY";
@@ -61,8 +62,9 @@ export async function appToken(): Promise<string> {
   const now = Date.now();
   if (cachedToken && cachedToken.expiresAt > now + 60_000)
     return cachedToken.token;
-  const creds = getEbayAppCreds();
-  const resp = await boundedFetch(EBAY_TOKEN_URL, {
+  const creds = getEbayCreds();
+  let resp: Response;
+  try { resp = await boundedFetch(EBAY_TOKEN_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -72,12 +74,15 @@ export async function appToken(): Promise<string> {
       grant_type: "client_credentials",
       scope: "https://api.ebay.com/oauth/api_scope",
     }).toString(),
-  });
-  if (!resp.ok) throw new Error(`eBay app token failed (${resp.status})`);
-  const data = (await resp.json()) as {
+    redirect: "error",
+  }); } catch { metadataUnavailable("eBay application authorization", "Could not connect to eBay's token service. Check the server's internet connection and retry."); }
+  const data = await resp.json().catch(() => null) as {
     access_token: string;
     expires_in: number;
-  };
+  } | null;
+  if (!resp.ok) metadataHttpFailure(resp,data,"eBay application authorization",[basicAuthHeader(creds)]);
+  if (!data || typeof data.access_token !== "string" || !data.access_token || !Number.isFinite(data.expires_in) || data.expires_in <= 0)
+    metadataUnavailable("eBay application authorization", "eBay did not return a valid application token. Check the server's Production eBay credentials.");
   cachedToken = {
     token: data.access_token,
     expiresAt: now + data.expires_in * 1000,
@@ -85,20 +90,15 @@ export async function appToken(): Promise<string> {
   return data.access_token;
 }
 
-async function taxGet(path: string): Promise<any | null> {
+async function taxGet(path: string, context = "eBay category suggestions"): Promise<any> {
   const token = await appToken();
-  const resp = await boundedFetch(
+  return readMetadata(
     `${EBAY_TAX_BASE}/category_tree/${EBAY_CATEGORY_TREE_ID}/${path}`,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "Accept-Language": "en-US",
-      },
+    token, context, async () => {
+      if (cachedToken?.token === token) cachedToken = null;
+      return appToken();
     },
   );
-  if (!resp.ok) return null;
-  return resp.json().catch(() => null);
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
@@ -153,16 +153,22 @@ const aspectCache = new Map<string, { value: AspectMeta[]; expires: number }>();
 // Required + optional aspects for a leaf category, with eBay's allowed values.
 export async function categoryAspects(
   categoryId: string,
+  fresh = false,
 ): Promise<AspectMeta[]> {
   if (!categoryId) return [];
   const cached = aspectCache.get(categoryId);
-  if (cached && cached.expires > Date.now()) return cached.value;
-  try {
+  if (!fresh && cached && cached.expires > Date.now()) return cached.value;
+  {
     const data = await taxGet(
       `get_item_aspects_for_category?category_id=${encodeURIComponent(categoryId)}`,
+      `eBay item specifics for category ${categoryId} (tree ${EBAY_CATEGORY_TREE_ID}, ${EBAY_MARKETPLACE_ID})`,
     );
+    if (!Array.isArray(data.aspects) || !data.aspects.length)
+      metadataUnavailable(`eBay item specifics for category ${categoryId}`, "No verifiable item specifics were returned. Check that this is a leaf category in the configured marketplace.");
     const out: AspectMeta[] = [];
     for (const a of data?.aspects ?? []) {
+      if (!a || typeof a !== "object" || (a.aspectValues !== undefined && !Array.isArray(a.aspectValues)))
+        metadataUnavailable(`eBay item specifics for category ${categoryId}`, "eBay returned malformed item specifics. Retry preparation; no requirements were assumed.");
       const con = a?.aspectConstraint ?? {};
       const name = String(a?.localizedAspectName ?? "").trim();
       if (!name) continue;
@@ -199,6 +205,8 @@ export async function categoryAspects(
           .filter(Boolean),
       });
     }
+    if (!out.length)
+      metadataUnavailable(`eBay item specifics for category ${categoryId}`, "eBay returned no named item specifics. Retry preparation; no requirements were assumed.");
     if (out.length) {
       if (aspectCache.size > 500) aspectCache.clear();
       aspectCache.set(categoryId, {
@@ -207,8 +215,6 @@ export async function categoryAspects(
       });
     }
     return out;
-  } catch {
-    return [];
   }
 }
 
@@ -227,45 +233,42 @@ const condCache = new Map<string, { value: Set<number>; expires: number }>();
 export async function acceptedConditionIds(
   categoryId: string,
   userToken?: string,
+  fresh = false,
 ): Promise<Set<number>> {
   if (!categoryId) return new Set();
   const cached = condCache.get(categoryId);
-  if (cached && cached.expires > Date.now()) return cached.value;
-  try {
+  if (!fresh && cached && cached.expires > Date.now()) return cached.value;
+  {
     const token = userToken || (await appToken());
     const url =
       `${EBAY_META_BASE}/marketplace/${EBAY_MARKETPLACE_ID}` +
       `/get_item_condition_policies?filter=categoryIds:%7B${encodeURIComponent(categoryId)}%7D`;
-    const resp = await boundedFetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "Accept-Language": "en-US",
-      },
-    });
-    if (!resp.ok) {
-      // Don't fail silently — this is exactly the path that mis-grades items.
-      console.warn(
-        `[ebay/taxonomy] condition policies unavailable for category ${categoryId} (HTTP ${resp.status})`,
-      );
-      return new Set();
-    }
-    const data = await resp.json().catch(() => null);
+    const context = `eBay condition policies for category ${categoryId} (${EBAY_MARKETPLACE_ID})`;
+    const data = await readMetadata(url,token,context);
+    if (!Array.isArray(data.itemConditionPolicies))
+      metadataUnavailable(context,"eBay returned unreadable condition policies. No condition was assumed; retry preparation.");
+    const matching = data.itemConditionPolicies.filter((policy: any) => String(policy?.categoryId) === categoryId);
+    if (data.itemConditionPolicies.length && !matching.length)
+      metadataUnavailable(context,"eBay returned policies for a different category. Retry preparation; no condition was assumed.");
     const ids = new Set<number>();
-    for (const p of data?.itemConditionPolicies ?? [])
-      for (const c of p?.itemConditions ?? []) {
+    for (const p of matching) {
+      if (!p || !Array.isArray(p.itemConditions))
+        metadataUnavailable(context,"eBay returned malformed condition policies. Retry preparation; no condition was assumed.");
+      for (const c of p.itemConditions) {
         const n = Number(c?.conditionId);
-        if (n) ids.add(n);
+        if (Number.isSafeInteger(n) && n > 0) ids.add(n);
       }
+    }
+    if (!ids.size) {
+      const guidance = EBAY_MARKETPLACE_ID === "EBAY_US" && categoryId === "29223"
+        ? "Antiquarian & Collectible Books returned no condition grades for this listing workflow. For an ordinary book, use Books (261186) and prepare again. No condition was guessed."
+        : "No supported condition IDs were returned. Select an appropriate category with supported condition grades and prepare again. No condition was guessed.";
+      metadataUnavailable(context,guidance);
+    }
     if (ids.size) {
       if (condCache.size > 500) condCache.clear();
       condCache.set(categoryId, { value: ids, expires: Date.now() + 3600_000 });
     }
     return ids;
-  } catch (e) {
-    console.warn(
-      `[ebay/taxonomy] condition policies failed for category ${categoryId}: ${(e as Error).message}`,
-    );
-    return new Set();
   }
 }
