@@ -9,6 +9,7 @@ import * as labelPrint from "@/lib/labelPrint";
 import * as photoSelection from "@/lib/photoSelection";
 import * as listingShape from "@/lib/listing-shape";
 import * as modelPreferences from "@/lib/model-preferences";
+import * as bookCategory from "@/lib/book-category";
 import type { EbayPolicyOptions, ItemGroup } from "@/lib/types";
 
 // Next keeps JSX intact for its own compiler. Compile this component locally
@@ -21,6 +22,7 @@ const modules: Record<string, unknown> = {
   react: React, "@/lib/categories": categories,
   "@/lib/labelPrint": labelPrint, "@/lib/photoSelection": photoSelection,
   "@/lib/model-preferences": modelPreferences, "@/lib/listing-shape": listingShape,
+  "@/lib/book-category": bookCategory,
 };
 const componentModule = { exports: {} as typeof import("@/app/ListingCard") };
 new Function("require", "module", "exports", "React", compiled)(
@@ -65,6 +67,15 @@ function element(html: string, tag: string, id: string): string {
 }
 
 describe("prepared listing review", () => {
+  it("offers an explicit standard-Books category repair for an unprepared US book",()=>{
+    const group=preparedGroup();group.ebayPreparation=undefined;group.listing!.category_id="29223";
+    const policies:EbayPolicyOptions={marketplaceId:"EBAY_US",fulfillmentPolicies:[],paymentPolicies:[],returnPolicies:[],defaults:{fulfillmentPolicyId:"",paymentPolicyId:"",returnPolicyId:""}};
+    expect(render(group,policies)).toContain("Use standard Books category");
+    expect(render(group,policies)).toContain("Antiquarian &amp; Collectible Books may not provide condition grades");
+    expect(bookCategory.standardBookCategoryPatch()).toEqual({category_id:"261186",category_name:"Books & Magazines > Books",ebay_condition:undefined});
+    expect(render(group,{...policies,marketplaceId:"EBAY_GB"})).not.toContain("Use standard Books category");
+    expect(render({...group,postStatus:"posted"},policies)).not.toContain("Use standard Books category");
+  });
   it("keeps malformed legacy specifics editable with a visible review warning", () => {
     const group=preparedGroup();
     group.listing!.item_specifics={Author:123,Brand:{nested:"unsupported"}} as unknown as Record<string,string>;

@@ -83,4 +83,14 @@ describe("verifiable eBay category and condition lookups",()=>{
     await expect(taxonomy.categoryAspects("267",true)).rejects.toThrow(/application authorization.*HTTP 401.*Production/);
     expect(requests).toHaveLength(1);expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("private-cert-id");
   });
+  it("explains a verified empty antiquarian policy without suggesting reconnection or fabricating grades",async()=>{
+    respond=()=>Response.json({itemConditionPolicies:[{categoryId:"29223",itemConditionRequired:false,itemConditions:[]}]});
+    await expect(taxonomy.acceptedConditionIds("29223","seller-token",true)).rejects.toThrow(/Antiquarian.*Books \(261186\).*No condition was guessed/);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/reconnect/i);
+    expect(requests).toHaveLength(1);
+  });
+  it("never imports condition grades from a different category in the response",async()=>{
+    respond=()=>Response.json({itemConditionPolicies:[{categoryId:"261186",itemConditions:[{conditionId:"5000"}]}]});
+    await expect(taxonomy.acceptedConditionIds("29223","seller-token",true)).rejects.toThrow(/different category/);
+  });
 });

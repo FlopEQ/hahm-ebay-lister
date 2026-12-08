@@ -247,16 +247,24 @@ export async function acceptedConditionIds(
     const data = await readMetadata(url,token,context);
     if (!Array.isArray(data.itemConditionPolicies))
       metadataUnavailable(context,"eBay returned unreadable condition policies. No condition was assumed; retry preparation.");
+    const matching = data.itemConditionPolicies.filter((policy: any) => String(policy?.categoryId) === categoryId);
+    if (data.itemConditionPolicies.length && !matching.length)
+      metadataUnavailable(context,"eBay returned policies for a different category. Retry preparation; no condition was assumed.");
     const ids = new Set<number>();
-    for (const p of data.itemConditionPolicies) {
+    for (const p of matching) {
       if (!p || !Array.isArray(p.itemConditions))
         metadataUnavailable(context,"eBay returned malformed condition policies. Retry preparation; no condition was assumed.");
       for (const c of p.itemConditions) {
         const n = Number(c?.conditionId);
-        if (n) ids.add(n);
+        if (Number.isSafeInteger(n) && n > 0) ids.add(n);
       }
     }
-    if (!ids.size) metadataUnavailable(context,"No supported condition IDs were returned. Check the selected leaf category and reconnect eBay if your account permissions changed.");
+    if (!ids.size) {
+      const guidance = EBAY_MARKETPLACE_ID === "EBAY_US" && categoryId === "29223"
+        ? "Antiquarian & Collectible Books returned no condition grades for this listing workflow. For an ordinary book, use Books (261186) and prepare again. No condition was guessed."
+        : "No supported condition IDs were returned. Select an appropriate category with supported condition grades and prepare again. No condition was guessed.";
+      metadataUnavailable(context,guidance);
+    }
     if (ids.size) {
       if (condCache.size > 500) condCache.clear();
       condCache.set(categoryId, { value: ids, expires: Date.now() + 3600_000 });

@@ -35,6 +35,7 @@ import { fillRecommendedAspects } from "./aspectFill";
 import { extractProductIdentifiers, hasCatalogIdentifier, realBrand } from "./identifiers";
 import { parseMeasurements } from "@/lib/measurements";
 import { cleanListingIdentifiers } from "@/lib/listingCleanup";
+import { preferredBookCategory } from "@/lib/book-category";
 import { APPAREL_CATEGORIES, PANTS_CATEGORIES } from "@/lib/categories";
 import type { EbayPolicyOption, EbayPolicyOptions, ListingResult, StagedOffer } from "@/lib/types";
 
@@ -49,7 +50,7 @@ const CATEGORY_MAP: Record<string, string> = {
   mens_shoes: "93427", handbag: "169291", wallet: "2996", jewelry: "281",
   scarf: "45238", belt: "2996", sunglasses: "79720", hat: "52382",
   accessory: "4250", doll: "22733", collectible: "1463", collector_plate: "1467",
-  toy: "2550", home_decor: "10033", book: "267", knife: "7313",
+  toy: "2550", home_decor: "10033", book: EBAY_MARKETPLACE_ID === "EBAY_US" ? "261186" : "267", knife: "7313",
   sporting_goods: "159044", electronics: "293", camera: "625", audio: "293",
   video_game: "139973", media: "11232", vinyl_record: "176985", cd: "176984",
   dvd_bluray: "617", musical_instrument: "619", kitchenware: "20625",
@@ -842,6 +843,7 @@ export async function fetchAccountPolicyOptions(
   const paymentPolicies = policyOptions(pay, "paymentPolicies", "paymentPolicyId");
   const returnPolicies = policyOptions(ret, "returnPolicies", "returnPolicyId");
   return {
+    marketplaceId:EBAY_MARKETPLACE_ID,
     fulfillmentPolicies,
     paymentPolicies,
     returnPolicies,
@@ -1205,7 +1207,9 @@ const activeSkus = new Set<string>();
 
 export async function prepareListing(accessToken: string, raw: ListingResult, images: {mediaType:string;data:string}[] = []) {
   const listing = cleanListingIdentifiers(raw);
-  const categories = await suggestLeafCategories(`${listing.category_hint || ""} ${listing.title || ""}`, 5);
+  const suggested = await suggestLeafCategories(`${listing.category_hint || ""} ${listing.title || ""}`, 5);
+  const bookCategory = preferredBookCategory(listing,EBAY_MARKETPLACE_ID);
+  const categories = bookCategory ? [bookCategory,...suggested.filter(c=>c.id !== bookCategory.id)] : suggested;
   const catId = listing.category_id || categories[0]?.id;
   if (!catId || !/^\d+$/.test(catId)) throw new Error("eBay category suggestions are unavailable. Retry later.");
   const [meta, accepted] = await Promise.all([

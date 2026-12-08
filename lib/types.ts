@@ -37,6 +37,7 @@ export interface EbayPolicyOption {
 }
 
 export interface EbayPolicyOptions {
+  marketplaceId?: string;
   fulfillmentPolicies: EbayPolicyOption[];
   paymentPolicies: EbayPolicyOption[];
   returnPolicies: EbayPolicyOption[];

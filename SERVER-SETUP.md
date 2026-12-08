@@ -322,3 +322,30 @@ After installing, retain the environment settings and full data directory, run
 npm ci and npm run build, restart, then refresh the browser and confirm version
 2026.12.07. Retry Prepare for eBay. If it still fails, the new message identifies
 the failing service and category; share that message rather than any credentials.
+
+## Ordinary book preparation: version 2026.12.08 (1.1.5)
+
+An ordinary US book now defaults to the Books leaf category 261186. Words such as
+"antique" or "collecting" in a book's subject/title no longer make the first
+automatic choice Antiquarian & Collectible Books (29223). Both remain visible
+as category choices when suggested by eBay, and an explicitly selected category
+is never silently replaced. Other item types and marketplaces retain their
+existing category selection.
+
+Existing US book cards offer Use standard Books category. Choosing it clears
+the previous category/condition review; click Prepare for eBay again and review
+the resolved category, condition and required specifics. You can also enter
+261186 in the category field directly. Use this category only for an ordinary
+book where it is appropriate.
+
+The app's Inventory workflow requires a verified supported condition grade.
+An empty condition policy for 29223 now explains the category limitation and
+offers the ordinary Books alternative instead of suggesting reconnection.
+It never invents condition IDs, treats a failed lookup as permission to publish,
+or silently moves an explicitly chosen antiquarian listing into another category.
+Condition policies must match the requested category, and are still freshly
+checked before staging and publication. All other publication protections remain.
+
+Install the complete release, retaining settings and the entire data directory.
+Run npm ci and npm run build, restart and refresh the browser. Confirm version
+2026.12.08 before retrying preparation.

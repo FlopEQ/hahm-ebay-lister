@@ -72,6 +72,25 @@ function stagedDependency(url: string): Response | undefined {
 }
 
 describe("listing preparation", () => {
+  it("prepares ordinary US books in the verified Books leaf even when the title suggests antiquarian books",async()=>{
+    vi.mocked(suggestLeafCategories).mockResolvedValue([{id:"29223",name:"Antiquarian & Collectible Books",path:"Books & Magazines > Antiquarian & Collectible"}]);
+    const listing={...input().listing,title:"Collecting Antique Marbles reference book",category_id:""};
+    const result=await prepareListing("token",listing);
+    expect(result.listing).toMatchObject({category_id:"261186",category_name:"Books & Magazines > Books",ebay_condition:"USED_GOOD"});
+    expect(result.preparation.categories.map(c=>c.id)).toEqual(["261186","29223"]);
+    expect(result.review.categoryId).toBe("261186");
+    expect(categoryAspects).toHaveBeenCalledWith("261186",true);
+    expect(acceptedConditionIds).toHaveBeenCalledWith("261186","token",true);
+    expect(requests).toHaveLength(0);
+  });
+  it("does not silently replace an explicitly selected antiquarian category when its condition lookup fails",async()=>{
+    vi.mocked(acceptedConditionIds).mockRejectedValueOnce(new Error("Antiquarian & Collectible Books returned no condition grades"));
+    const listing={...input().listing,category_id:"29223"};
+    await expect(prepareListing("token",listing)).rejects.toThrow(/Antiquarian/);
+    expect(categoryAspects).toHaveBeenCalledWith("29223",true);
+    expect(acceptedConditionIds).toHaveBeenCalledWith("29223","token",true);
+    expect(listing.category_id).toBe("29223");expect(requests).toHaveLength(0);
+  });
   it("returns compact ISBNs in reviewed specifics and description without changing the seller's condition",async()=>{
     const raw={...input().listing,description:"ISBN: 0-8044-2957-X",item_specifics:{Brand:"Publisher",ISBN:"0 8044 2957 X"}};
     const result=await prepareListing("token",raw);

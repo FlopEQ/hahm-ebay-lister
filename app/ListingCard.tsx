@@ -1,4 +1,5 @@
 "use client";
+import { preferredBookCategory, standardBookCategoryPatch } from "@/lib/book-category";
 
 import { useEffect, useMemo, useState } from "react";
 import { SIZE_REQUIRED_CATEGORIES } from "@/lib/categories";
@@ -460,6 +461,11 @@ export function ListingCard({
                   onChange={e => onEdit(group.id,{category_id:e.target.value,category_name:undefined})} />
               )}
               {listing.category_name && <p>{listing.category_name}</p>}
+              {group.postStatus !== "posted" && preferredBookCategory(listing,ebayPolicies?.marketplaceId) && listing.category_id !== "261186" &&
+                <p><button type="button" className="btn-ghost"
+                  onClick={() => onEdit(group.id,standardBookCategoryPatch())}>Use standard Books category</button>
+                  {listing.category_id === "29223" && " Antiquarian & Collectible Books may not provide condition grades. Use standard Books for an ordinary book, then prepare and review its condition."}
+                </p>}
               {group.ebayPreparation && <p>Check the condition and all required specifics before saving to eBay.
                 {group.ebayPreparation.aspects.filter(a => a.required).map(a => ` ${a.name}${a.values.length ? ` (${a.values.slice(0,8).join(", ")}${a.values.length > 8 ? ", …" : ""})` : ""}`).join(";")}
               </p>}
