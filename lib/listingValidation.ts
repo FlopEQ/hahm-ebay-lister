@@ -1,6 +1,8 @@
 import { validIsbn } from "@/lib/ebay/identifiers";
 import { cleanIsbnValue } from "@/lib/listingCleanup";
-import { isPlaceholderValue, splitAspectValues } from "@/lib/ebay/aspects";
+import { isPlaceholderValue } from "@/lib/ebay/aspects";
+import { parseReviewedAspects } from "@/lib/ebay/reviewed-aspects";
+import { listingSize } from "@/lib/listing-workflow";
 import { SIZE_REQUIRED_CATEGORIES } from "@/lib/categories";
 import { ebayPhotoIds } from "@/lib/photoSelection";
 import type { EbayPolicyOptions, ItemGroup, ListingValidation, ValidationIssue } from "@/lib/types";
@@ -49,19 +51,20 @@ export function validateListing(
     if ((listing.title || "").length > 80) issues.push(issue("error", "Title is over 80 characters."));
     if (priceValue(listing.suggested_price) === null) issues.push(issue("error", "Price is missing."));
     if (!(listing.ebay_condition || listing.condition)?.trim()) issues.push(issue("error", "Condition is missing."));
-    if (SIZE_REQUIRED_CATEGORIES.has(listing.category ?? "") && !listing.size?.trim()) {
+    if (SIZE_REQUIRED_CATEGORIES.has(listing.category ?? "") && !listingSize(listing).trim()) {
       issues.push(issue("error", "Required apparel size is missing."));
     }
     // Preparation issues are only a snapshot. Validate the seller's CURRENT
     // edits against current metadata so corrected fields become ready immediately.
     if (opts.ebayConnected && group.ebayPreparation) {
+      const aspects=parseReviewedAspects(listing.item_specifics);
       for (const aspect of group.ebayPreparation.aspects) {
-        const value=listing.item_specifics?.[aspect.name];
-        const values=splitAspectValues(value);
-        if (aspect.required && !values.length)
+        const values=aspects[aspect.name] || [];
+        if (aspect.required && !values.some(value=>!isPlaceholderValue(value)))
           issues.push(issue("error", `Enter ${aspect.name}.`));
-
       }
+      for (const [name,values] of Object.entries(aspects))
+        if (values.some(isPlaceholderValue)) issues.push(issue("error", `Remove unknown placeholder in ${name}.`));
       if (!group.ebayPreparation.conditions.some(condition=>condition.value === listing.ebay_condition))
         issues.push(issue("error", "Choose a condition supported by this category."));
     }

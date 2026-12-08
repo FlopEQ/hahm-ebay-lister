@@ -64,6 +64,43 @@ describe("batch revision conflicts", () => {
 });
 
 describe("safe batch index recovery", () => {
+  it.each(["null","[]","true","123"])("ignores unusable current index metadata during recovery: %s",async corrupt => {
+    const batch=await create("Intact");
+    const before=await readFile(batchFile(batch.id),"utf8");
+    await writeFile(indexFile(),corrupt);
+    expect((await request({action:"list"})).status).toBe(503);
+    const recovered=await request({action:"recover"});expect(recovered.status).toBe(200);
+    expect(recovered.body.batches[0]).toMatchObject({id:batch.id,name:"Intact",revision:1});
+    expect(await readFile(batchFile(batch.id),"utf8")).toBe(before);
+    expect((await request({action:"load",batchId:batch.id})).status).toBe(200);
+  });
+  it("recovers null current and backup indexes without reusing historically assigned SKUs",async () => {
+    const highest=await create("Highest"),surviving=await create("Survives");
+    await request({action:"save",batchId:highest.id,expectedRevision:1,workspace:{...highest.workspace,
+      groups:[{id:"g",sku:"100090",name:"Item",photoIds:[],status:"idle"}]}});
+    await request({action:"delete",batchId:highest.id,expectedRevision:2});
+    await writeFile(indexFile(),"null");await writeFile(`${indexFile()}.bak`,"null");
+    expect((await request({action:"recover"})).body.batches[0].id).toBe(surviving.id);
+    expect((await create("Next")).workspace.binPrefix).toBe("100091");
+  });
+  it("uses an intact historical index backup when the SKU state file is absent",async () => {
+    const batch=await create();
+    await writeFile(`${indexFile()}.bak`,JSON.stringify({version:1,activeBatchId:batch.id,batches:[batch],lastCustomSkuNumber:"200090"}));
+    await writeFile(indexFile(),"null");await unlink(path.join(directory,"sku-state.json"));
+    expect((await request({action:"recover"})).status).toBe(200);
+    expect((await create("Next")).workspace.binPrefix).toBe("200091");
+  });
+  it("does not guess a historical SKU watermark when every independent source is unusable",async () => {
+    const batch=await create();
+    const before=await readFile(batchFile(batch.id),"utf8");
+    await writeFile(indexFile(),"null");await writeFile(`${indexFile()}.bak`,"null");
+    await unlink(path.join(directory,"sku-state.json"));
+    const result=await request({action:"recover"});expect(result.status).toBe(500);
+    expect(result.body.error).toMatch(/historical SKU counter/);
+    expect(await readFile(indexFile(),"utf8")).toBe("null");
+    expect(await readFile(batchFile(batch.id),"utf8")).toBe(before);
+    await expect(readFile(path.join(directory,"sku-state.json"))).rejects.toMatchObject({code:"ENOENT"});
+  });
   it("blocks list/create/save on corruption and recovers all files without touching them",async () => {
     const one = await create("One"), two = await create("Two");
     const before = await readFile(batchFile(one.id),"utf8");

@@ -6,6 +6,7 @@ import {
   isPlaceholderValue,
   matchAllowed,
   splitAspectValues,
+  prepareAspectValues,
   canonicalizeAspectKeys,
 } from "@/lib/ebay/aspects";
 import type { AspectMeta } from "@/lib/ebay/taxonomy";
@@ -99,6 +100,20 @@ describe("splitAspectValues", () => {
       expect(splitAspectValues(v)).toEqual([v]);
     }
   );
+});
+
+describe("prepareAspectValues", () => {
+  test.each(["War and Peace", "Simon & Schuster", "Shakespeare, William", "Love / Hate"])("preserves single free-text proper name %j", value => {
+    expect(prepareAspectValues(value, meta({name:"Book Title"}))).toEqual([value]);
+  });
+  test("still splits multiple values and compound selections", () => {
+    expect(prepareAspectValues("Cotton / Polyester", meta({name:"Material",cardinality:"MULTI"}))).toEqual(["Cotton","Polyester"]);
+    expect(prepareAspectValues("Black & White", meta({mode:"SELECTION_ONLY"}))).toEqual(["Black","White"]);
+  });
+  test("cleans placeholders and respects the category's value length", () => {
+    expect(prepareAspectValues("Unknown",meta({}))).toEqual([]);
+    expect(prepareAspectValues("A".repeat(40),meta({maxLength:30}))).toEqual(["A".repeat(30)]);
+  });
 });
 
 describe("enforceCardinality", () => {

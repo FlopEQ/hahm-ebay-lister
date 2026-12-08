@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import {describe,expect,it} from "vitest";
-import {nextGroupSku,listingConditionControl,listingConditionPatch,applyConfirmedStagedResult,confirmStagedResult} from "@/lib/listing-workflow";
+import {nextGroupSku,listingSize,listingConditionControl,listingConditionPatch,applyConfirmedStagedResult,confirmStagedResult} from "@/lib/listing-workflow";
 import {validateListing} from "@/lib/listingValidation";
 import type {EbayPolicyOptions,ItemGroup} from "@/lib/types";
 const policies:EbayPolicyOptions={fulfillmentPolicies:[],paymentPolicies:[],returnPolicies:[],defaults:{fulfillmentPolicyId:"ful",paymentPolicyId:"pay",returnPolicyId:"ret"}};
@@ -26,7 +26,7 @@ describe("review grouping and current readiness",()=>{
   const g=group();g.listing!.item_specifics!.Author="";
   expect(validation(g)).toMatchObject({ready:false,errors:expect.arrayContaining([{severity:"error",message:"Enter Author."}])});
   g.listing!.item_specifics!.Author="Unknown";expect(validation(g).ready).toBe(false);
-  g.listing!.item_specifics!.Author="Ada | unknown";expect(validation(g).ready).toBe(true);
+  g.listing!.item_specifics!.Author="Ada | unknown";expect(validation(g).ready).toBe(false);
  });
  it("uses repaired current values instead of stale preparation issues",()=>{
   expect(validation(group()).ready).toBe(true);
@@ -77,7 +77,7 @@ it("renders bulk edits with the same prepared condition options as the listing c
  const ast=ts.createSourceFile("ListingsView.tsx",file,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text === "BulkEditTable")!;
  const compiled=ts.transpileModule(node.getText(ast),{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- const Bulk=new Function("React","numberToInput","optionalNumber","listingConditionControl","listingConditionPatch",compiled+";return BulkEditTable;")(React,(v:unknown)=>String(v??""),(v:string)=>Number(v),listingConditionControl,listingConditionPatch);
+ const Bulk=new Function("React","numberToInput","optionalNumber","listingConditionControl","listingConditionPatch","listingSize",compiled+";return BulkEditTable;")(React,(v:unknown)=>String(v??""),(v:string)=>Number(v),listingConditionControl,listingConditionPatch,listingSize);
  const html=renderToStaticMarkup(React.createElement(Bulk,{groups:[group()],ebayPolicies:policies,onEdit:()=>{},onRenameSku:()=>{}}));
  expect(html).toContain('<option value="USED_GOOD" selected="">Good</option>');
  expect(html).toContain('<option value="USED_ACCEPTABLE">Acceptable</option>');

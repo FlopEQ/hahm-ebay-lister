@@ -72,6 +72,19 @@ function stagedDependency(url: string): Response | undefined {
 }
 
 describe("listing preparation", () => {
+  it("preserves single free-text names while preparing multi-value aspects",async()=>{
+    vi.mocked(categoryAspects).mockResolvedValue([
+      {name:"Book Title",required:true,usage:"REQUIRED",values:[],mode:"FREE_TEXT",cardinality:"SINGLE"},
+      {name:"Publisher",required:true,usage:"REQUIRED",values:[],mode:"FREE_TEXT",cardinality:"SINGLE"},
+      {name:"Material",required:false,usage:"OPTIONAL",values:[],mode:"FREE_TEXT",cardinality:"MULTI"},
+    ]);
+    const raw={...input().listing,item_specifics:{"book title":"War and Peace",Publisher:"Simon & Schuster",Material:"Cotton / Polyester"}};
+    const result=await prepareListing("token",raw);
+    expect(result.listing.item_specifics).toMatchObject({"Book Title":"War and Peace",Publisher:"Simon & Schuster",Material:"Cotton | Polyester"});
+    expect(result.preparation.issues).toEqual([]);
+    expect(raw.item_specifics["book title"]).toBe("War and Peace");
+    expect(requests).toHaveLength(0);
+  });
   it("prepares ordinary US books in the verified Books leaf even when the title suggests antiquarian books",async()=>{
     vi.mocked(suggestLeafCategories).mockResolvedValue([{id:"29223",name:"Antiquarian & Collectible Books",path:"Books & Magazines > Antiquarian & Collectible"}]);
     const listing={...input().listing,title:"Collecting Antique Marbles reference book",category_id:""};
@@ -130,6 +143,12 @@ describe("listing preparation", () => {
 });
 
 describe("reviewed publishing safety", () => {
+  it("writes reviewed single-value names unchanged without re-splitting punctuation",async()=>{
+    const draft=input();
+    draft.listing.item_specifics={Brand:"Publisher","Book Title":"War and Peace",Publisher:"Simon & Schuster",Author:"Leo Tolstoy"};
+    expect(await publishListing("token",setup,draft,{publish:false})).toMatchObject({success:true,draft:true});
+    expect(writes().find(r=>r.url.includes("inventory_item"))!.body.product.aspects).toMatchObject({"Book Title":["War and Peace"],Publisher:["Simon & Schuster"]});
+  });
   it.each([response({}, 503), response({ offers: null }), response({ offers: [{ offerId: "other", format: "FIXED_PRICE", status: "UNKNOWN" }] })])("blocks an unverifiable offer state before any writes", async state => {
     handler = (url, method) => url.includes("/offer?") ? state.clone() : defaultHandler(url, method);
     await expect(publishListing("token", setup, input(), { publish: false })).rejects.toThrow();

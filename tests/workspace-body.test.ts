@@ -64,7 +64,12 @@ describe("workspace body parsing before storage locking", () => {
     const workspace={...batch.workspace,photos};
     const payload={action:"save",batchId:batch.id,expectedRevision:batch.revision,workspace};
     expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(10*1024*1024);
-    expect((await action(payload)).status).toBe(200);
+    const saved=await action(payload);
+    expect(saved.status).toBe(200);
+    expect(saved.data.batch).toMatchObject({id:batch.id,revision:2,photoCount:40});
+    expect(saved.data.batch).not.toHaveProperty("workspace");
+    expect(saved.data.batches.every((item:object)=>!("workspace" in item))).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(saved.data))).toBeLessThan(4096);
     const loaded=await action({action:"load",batchId:batch.id});
     expect(loaded.data.batch.workspace.photos).toEqual(photos);expect(loaded.data.batch.revision).toBe(2);
   });
@@ -106,7 +111,8 @@ describe("strict required workspace collections with safe legacy fields", () => 
     delete workspace.orphanIds;delete workspace.batchCategory;delete workspace.aiUsage;
     const saved=await action({action:"save",batchId:batch.id,expectedRevision:1,workspace});
     expect(saved.status).toBe(200);
-    expect(saved.data.batch.workspace).toMatchObject({photos:[],groups:[],orphanIds:[],batchCategory:"other"});
+    const loaded=await action({action:"load",batchId:batch.id});
+    expect(loaded.data.batch.workspace).toMatchObject({photos:[],groups:[],orphanIds:[],batchCategory:"other"});
     expect(saved.data.batch.revision).toBe(2);
   });
 });

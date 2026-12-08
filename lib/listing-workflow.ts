@@ -1,6 +1,45 @@
 import { buildSku } from "./sku";
 import type { ItemGroup, ListingResult, StagedOffer } from "./types";
 
+function sizeKey(specifics: ListingResult["item_specifics"]): string | undefined {
+  if (specifics && Object.prototype.hasOwnProperty.call(specifics,"Size")) return "Size";
+  return Object.keys(specifics || {}).find(key=>key.trim().toLowerCase() === "size");
+}
+/** The reviewed item specific takes precedence, including an intentionally blank value. */
+export function listingSize(listing: ListingResult): string {
+  const key=sizeKey(listing.item_specifics);
+  return key === undefined ? listing.size || "" : listing.item_specifics![key];
+}
+export function applyListingEdit(listing: ListingResult, patch: Partial<ListingResult>): ListingResult {
+  const next={...listing,...patch};
+  if (patch.size !== undefined) {
+    const specifics={...next.item_specifics};
+    for (const key of Object.keys(specifics)) if (key.trim().toLowerCase() === "size") delete specifics[key];
+    next.item_specifics={...specifics,Size:patch.size};
+  } else if (patch.item_specifics !== undefined) {
+    const key=sizeKey(patch.item_specifics);
+    if (key !== undefined) {
+      const specifics={...patch.item_specifics};
+      next.size=specifics[key];
+      for (const name of Object.keys(specifics)) if (name.trim().toLowerCase() === "size") delete specifics[name];
+      next.item_specifics={...specifics,Size:next.size};
+    }
+    else if (sizeKey(listing.item_specifics) !== undefined) next.size="";
+  }
+  if (patch.condition !== undefined) next.ebay_condition=undefined;
+  return next;
+}
+
+export function analysisInputSnapshot(group: ItemGroup): string {
+  return JSON.stringify([group.photoIds,group.photoIds.map(id=>group.photoRotations?.[id] || 0)]);
+}
+/** Never attach generated facts to photos changed while the request was running. */
+export function applyAnalysisResult(group: ItemGroup, snapshot: string, listing: ListingResult): ItemGroup {
+  if (analysisInputSnapshot(group) !== snapshot)
+    return {...group,status:"idle",error:"Photos changed while this listing was being written. Review the photos, then write it again."};
+  return {...group,status:"done",listing,error:undefined,ebayReview:undefined,ebayPreparation:undefined};
+}
+
 /** Allocate a new SKU without reusing one still present after a group deletion. */
 export function nextGroupSku(groups: Pick<ItemGroup,"sku">[], prefix: string, skuStart = 0): string {
   const used=new Set(groups.map(group=>group.sku.trim().toLowerCase()));

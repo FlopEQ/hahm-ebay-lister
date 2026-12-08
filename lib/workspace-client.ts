@@ -1,4 +1,4 @@
-import type { SavedBatchRecord } from "./types";
+import type { SavedBatchMeta } from "./types";
 
 export interface WorkspaceProblem { code: string; error: string; batchId?: string }
 type RequestBody = { action?: string; batchId?: string; [key: string]: unknown };
@@ -43,7 +43,9 @@ export class WorkspaceClient {
         this.onProblem(problem);
       }
       // List metadata must never advance the revision of an old browser snapshot.
-      const record = response.ok && data?.ok ? data.batch as SavedBatchRecord | undefined : undefined;
+      // Save acknowledgements are metadata-only; only explicit load responses
+      // replace a browser snapshot and advance its generation.
+      const record = response.ok && data?.ok ? data.batch as SavedBatchMeta | undefined : undefined;
       if (record?.id && Number.isSafeInteger(record.revision)) {
         this.revisions.set(record.id,record.revision!);
         this.conflicts.delete(record.id);

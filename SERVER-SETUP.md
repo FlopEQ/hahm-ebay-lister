@@ -349,3 +349,45 @@ checked before staging and publication. All other publication protections remain
 Install the complete release, retaining settings and the entire data directory.
 Run npm ci and npm run build, restart and refresh the browser. Confirm version
 2026.12.08 before retrying preparation.
+
+## Publishing and batch reliability: version 2026.12.08.1 (1.1.6)
+
+This release fixes ten issues found in the follow-up review:
+
+1. Navigation, deletion, re-sorting and other destructive edits are locked while
+   publication is pending. Confirmed results remain associated with the item.
+2. AI results are checked against their photo/rotation snapshot before acceptance.
+   Changed inputs require a manual rewrite; no automatic paid retry is added.
+3. Single-value free-text specifics preserve names such as War and Peace and
+   Simon & Schuster. Metadata still controls genuine multiple-value fields.
+4. Staged-offer discovery now enumerates inventory and retrieves offers per SKU,
+   matching eBay's API. A request checks at most 80 SKUs/four inventory pages,
+   with four concurrent SKU lookups and a 60-second budget. Partial results and
+   Load more retain the first unfinished inventory position for retry. The
+   continuation offset now describes inventory records, not account-wide offers.
+5. Batch-list recovery handles null/primitive/malformed index metadata while
+   preserving the historical SKU counter from independent trusted storage. If
+   every historical counter source is unavailable, restore it from backup.
+6. Readiness and publication share reviewed-specific parsing. Placeholder edits
+   are blocked visibly instead of appearing ready and failing after upload.
+7. Size fields and specifics synchronize in both directions, including blank
+   values and removal. Cards and exports use the reviewed specific if an old
+   saved main Size disagrees with it.
+8. eBay authorization reserves its tab during the user click, before network
+   waits. Its opener is severed and referrers suppressed. A blocked/closed tab
+   produces a clickable Continue to eBay link with noopener/noreferrer protection.
+9. Connect/disconnect updates listing controls and policy loading immediately.
+   Stale status requests cannot override newer connection state.
+10. Successful saves return compact revision/batch metadata without echoing all
+    photos. Full snapshots remain available through load/create/duplicate.
+
+Publishing still requires category and condition review, freshly verified
+metadata/policies, complete ordered photo receipts, seller ownership, SKU locks,
+durable operation receipts, and a final comparison with reviewed values.
+Secure eBay cookies, stale-save conflicts, atomic writes and private photo storage
+remain in place. No live eBay listings are created by the release tests.
+
+Stop the old app and back up the full data directory and environment settings.
+Install the complete release, run npm ci and npm run build, then restart and
+refresh every browser tab. Confirm version 2026.12.08.1. Old tabs retain the old
+UI guards until refreshed; do not leave them working during the upgrade.

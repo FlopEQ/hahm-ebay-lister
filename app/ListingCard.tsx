@@ -1,5 +1,6 @@
 "use client";
 import { preferredBookCategory, standardBookCategoryPatch } from "@/lib/book-category";
+import { listingSize } from "@/lib/listing-workflow";
 
 import { useEffect, useMemo, useState } from "react";
 import { SIZE_REQUIRED_CATEGORIES } from "@/lib/categories";
@@ -137,7 +138,8 @@ export function ListingCard({
   // eBay's size standardization blocks apparel/footwear listings that are
   // missing a Size, so flag those for the seller before they post.
   const sizeRequired = SIZE_REQUIRED_CATEGORIES.has(listing?.category ?? "");
-  const sizeMissing = sizeRequired && !(listing?.size ?? "").trim();
+  const size = listing ? listingSize(listing) : "";
+  const sizeMissing = sizeRequired && !size.trim();
   const sendingToEbay = group.postStatus === "drafting" || group.postStatus === "posting";
   const hasPostBlockers = Boolean(validation && !validation.ready);
 
@@ -429,7 +431,7 @@ export function ListingCard({
                 <div className="v">{listing.brand}</div>
               </div>
             )}
-            {(sizeRequired || listing.size) && (
+            {(sizeRequired || size) && (
               <div className={`stat editable${sizeMissing ? " needs-attention" : ""}`}>
                 <label className="k" htmlFor={`size-${group.id}`}>
                   Size
@@ -438,7 +440,7 @@ export function ListingCard({
                   id={`size-${group.id}`}
                   type="text"
                   className="size-input"
-                  value={listing.size ?? ""}
+                  value={size}
                   placeholder={sizeRequired ? "e.g. M, 32x34, 10.5" : "—"}
                   onChange={(e) => onEdit(group.id, { size: e.target.value })}
                 />

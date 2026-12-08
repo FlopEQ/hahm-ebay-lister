@@ -14,7 +14,7 @@ import { downloadFile } from "@/lib/export";
 import { photoFingerprintSource } from "@/lib/photo-fingerprint";
 import { processPhotoIntake } from "@/lib/photo-intake";
 import { rotateImageData } from "@/lib/rotateImage";
-import { nextGroupSku, applyConfirmedStagedResult, confirmStagedResult, isCurrentStagedOffer, type StagedAction } from "@/lib/listing-workflow";
+import { nextGroupSku, applyListingEdit, analysisInputSnapshot, applyAnalysisResult, applyConfirmedStagedResult, confirmStagedResult, isCurrentStagedOffer, type StagedAction } from "@/lib/listing-workflow";
 import { buildSku } from "@/lib/sku";
 import { chunkImagesForUpload, recoverPhotoUploads, type PhotoUpload } from "@/lib/uploadBatches";
 import { cleanListingIdentifiers } from "@/lib/listingCleanup";
@@ -299,19 +299,6 @@ export default function Home() {
     };
   }, [workspaceLoaded, activeBatchId, batchName, photos, binPrefix, batchCategory, step, groups, orphanIds, skuStart, aiUsage,workspaceProblem,saveBatch]);
 
-  // Keep eBay connection status in sync (also after the connect bar updates).
-  useEffect(() => {
-    const check = () =>
-      fetch("/api/ebay/status", { cache: "no-store" })
-        .then((r) => r.json())
-        .then((d) => setEbayConnected(Boolean(d.connected)))
-        .catch(() => setEbayConnected(false));
-    check();
-    const onFocus = () => check();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
-
   useEffect(() => {
     if (!ebayConnected) {
       setEbayPolicies(null);
@@ -373,7 +360,7 @@ export default function Home() {
   }, [photos.length,workspaceLoaded,activeBatchId]);
 
   const removePhoto = (id: string) => {
-    if (!importingRef.current && !aiCallsRef.current && !batchNavigationRef.current)
+    if (!importingRef.current && !aiCallsRef.current && !batchNavigationRef.current && !sendingRef.current.size)
       setPhotos((prev) => prev.filter((p) => p.id !== id));
   };
 
@@ -385,7 +372,7 @@ export default function Home() {
 
   // ── Sort ────────────────────────────────────────────────
   const sort = async () => {
-    if (photos.length === 0 || importingRef.current || batchNavigationRef.current || aiCallsRef.current) return;
+    if (photos.length === 0 || importingRef.current || batchNavigationRef.current || aiCallsRef.current || sendingRef.current.size) return;
     aiCallsRef.current++;
     setSorting(true);
     setError(null);
@@ -503,18 +490,20 @@ export default function Home() {
   };
 
   // ── Review edits ────────────────────────────────────────
+  const editingLocked = () => Boolean(sendingRef.current.size || aiCallsRef.current || batchNavigationRef.current);
+  const backToStep = (next: Step) => { if (!editingLocked()) setStep(next); };
   const rename = (groupId: string, name: string) =>
-    setGroups((prev) =>
+    !editingLocked() && setGroups((prev) =>
       prev.map((g) => (g.id === groupId ? { ...g, name } : g))
     );
 
   const renameSku = (groupId: string, sku: string) =>
-    setGroups((prev) =>
+    !editingLocked() && setGroups((prev) =>
       prev.map((g) => (g.id === groupId && !sendingRef.current.has(groupId) ? { ...g, sku } : g))
     );
 
   const movePhoto = (photoId: string, toGroupId: string | "orphans") => {
-    if (sendingRef.current.size) return;
+    if (editingLocked()) return;
     setGroups((prev) =>
       prev.map((g) => {
         const nextIds =
@@ -543,7 +532,7 @@ export default function Home() {
   // (index 0 = cover/gallery image), so this is all that's needed — `writeGroup`
   // and `postGroup` re-derive their image order from `photoIds` at call time.
   const reorderPhoto = (groupId: string, fromIndex: number, toIndex: number) => {
-    if (fromIndex === toIndex) return;
+    if (fromIndex === toIndex || editingLocked()) return;
     setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId || sendingRef.current.has(groupId)) return g;
@@ -564,7 +553,7 @@ export default function Home() {
   };
 
   const togglePhotoHidden = (groupId: string, photoId: string) =>
-    setGroups((prev) =>
+    !editingLocked() && setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId || sendingRef.current.has(groupId)) return g;
         const hidden = new Set(g.hiddenPhotoIds ?? []);
@@ -575,7 +564,7 @@ export default function Home() {
     );
 
   const makeCoverPhoto = (groupId: string, photoId: string) =>
-    setGroups((prev) =>
+    !editingLocked() && setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId || sendingRef.current.has(groupId)) return g;
         const rest = g.photoIds.filter((id) => id !== photoId);
@@ -586,7 +575,7 @@ export default function Home() {
     );
 
   const rotatePhoto = (groupId: string, photoId: string, delta: number) =>
-    setGroups((prev) =>
+    !editingLocked() && setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== groupId || sendingRef.current.has(groupId)) return g;
         const next = {
@@ -599,7 +588,7 @@ export default function Home() {
     );
 
   const deleteGroup = (groupId: string) =>
-    setGroups((prev) => {
+    !editingLocked() && setGroups((prev) => {
       const target = prev.find((g) => g.id === groupId);
       if (target && target.photoIds.length > 0) {
         setOrphanIds((o) => [...o, ...target.photoIds]);
@@ -608,7 +597,7 @@ export default function Home() {
     });
 
   const addGroup = () =>
-    setGroups((prev) => [
+    !editingLocked() && setGroups((prev) => [
       ...prev,
       {
         id: newId(),
@@ -622,10 +611,11 @@ export default function Home() {
   // ── Write listings ──────────────────────────────────────
   const writeGroup = useCallback(
     async (groupId: string) => {
-      if (batchNavigationRef.current || analyzingGroupsRef.current.has(groupId)) return;
+      if (batchNavigationRef.current || sendingRef.current.size || importingRef.current || analyzingGroupsRef.current.has(groupId)) return;
       // Snapshot this group's photos from the latest state (no stale closure).
       const group = groupsRef.current.find((g) => g.id === groupId);
       if (!group) return;
+      const inputSnapshot=analysisInputSnapshot(group);
       analyzingGroupsRef.current.add(groupId);
       const analysisRun = newId();
       analysisRunsRef.current.set(groupId,analysisRun);
@@ -652,13 +642,18 @@ export default function Home() {
         if (!data.ok || !data.listing) {
           throw new Error(data.error || "Could not write this listing.");
         }
+        if (analysisRunsRef.current.get(groupId) !== analysisRun) return;
+        const current=groupsRef.current.find(g=>g.id === groupId);
+        if (!current) return;
+        const unchanged=analysisInputSnapshot(current) === inputSnapshot;
         setGroups((prev) =>
           prev.map((g) =>
             g.id === groupId
-              ? { ...g, status: "done", listing: data.listing }
+              ? applyAnalysisResult(g,inputSnapshot,data.listing!)
               : g
           )
         );
+        if (!unchanged) return;
         // Market price check — advisory and best-effort, so it runs in the
         // background and silently stays hidden if it can't answer.
         void (async () => {
@@ -697,6 +692,7 @@ export default function Home() {
   );
 
   const writeAll = async () => {
+    if (editingLocked() || importingRef.current) return;
     // Only write listings that don't exist yet. Re-running everything after a
     // trip back to the review step re-billed the AI for unchanged listings
     // (issue #30) — groups whose photos changed are reset to "idle" by
@@ -710,12 +706,10 @@ export default function Home() {
   };
 
   const editListing = (groupId: string, patch: Partial<ListingResult>) =>
-    setGroups((prev) =>
+    !editingLocked() && setGroups((prev) =>
       prev.map((g) =>
-        g.id === groupId && g.listing && !sendingRef.current.has(groupId)
-          ? { ...g, listing: cleanListingIdentifiers({ ...g.listing, ...patch,
-              ...(patch.size !== undefined ? {item_specifics:{...g.listing.item_specifics,Size:patch.size}} : {}),
-              ...(patch.condition !== undefined ? { ebay_condition: undefined } : {}) }),
+        g.id === groupId && g.listing && !editingLocked()
+          ? { ...g, listing: cleanListingIdentifiers(applyListingEdit(g.listing,patch)),
               ...((patch.category_id !== undefined || patch.title !== undefined || patch.condition !== undefined)
                 ? { ebayReview: undefined, ebayPreparation: undefined } : {}) }
           : g
@@ -725,7 +719,7 @@ export default function Home() {
   const sendGroupToEbay = useCallback(
     async (groupId: string, mode: "draft" | "publish") => {
       let group = groupsRef.current.find(g => g.id === groupId);
-      if (workspaceProblem || batchNavigationRef.current || !group?.listing || group.postStatus === "posted" || sendingRef.current.has(groupId)) return;
+      if (workspaceProblem || batchNavigationRef.current || importingRef.current || aiCallsRef.current || !group?.listing || group.postStatus === "posted" || sendingRef.current.has(groupId)) return;
       sendingRef.current.add(groupId);
       priceFrozenRef.current.add(groupId);
       const patchGroup = (patch: Partial<ItemGroup>) => {
@@ -955,7 +949,7 @@ export default function Home() {
 
   return (
     <main className="wrap" inert={batchBusy || undefined}>
-      <EbayConnect />
+      <EbayConnect onConnectionChange={setEbayConnected} />
       <p className="app-version">Listing Writer · Version {APP_VERSION}</p>
       {workspaceProblem && <section className="workspace-problem" role="alert">
         <p>{workspaceProblem.error}</p>
@@ -1164,7 +1158,8 @@ export default function Home() {
           onDeleteGroup={deleteGroup}
           onAddGroup={addGroup}
           onWriteAll={writeAll}
-          onBack={() => setStep("upload")}
+          disabled={groups.some(g=>g.status === "writing" || g.postStatus === "posting" || g.postStatus === "drafting") || batchBusy}
+          onBack={() => backToStep("upload")}
         />
       )}
 
@@ -1186,7 +1181,8 @@ export default function Home() {
           onPost={postGroup}
           onPostAll={postAll}
           onStagedOfferAction={runStagedOfferAction}
-          onBack={() => setStep("review")}
+          navigationLocked={groups.some(g=>g.status === "writing" || g.postStatus === "posting" || g.postStatus === "drafting") || batchBusy}
+          onBack={() => backToStep("review")}
         />
       )}
 

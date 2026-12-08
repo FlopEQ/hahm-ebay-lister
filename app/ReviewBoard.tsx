@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ItemGroup, Photo } from "@/lib/types";
 
 interface ReviewBoardProps {
+  disabled?: boolean;
   groups: ItemGroup[];
   orphanIds: string[];
   photoById: (id: string) => Photo | undefined;
@@ -163,6 +164,7 @@ function PhotoGrid({
 }
 
 export function ReviewBoard({
+  disabled = false,
   groups,
   orphanIds,
   photoById,
@@ -181,6 +183,7 @@ export function ReviewBoard({
 
   return (
     <section className="panel" aria-labelledby="review-heading">
+      <fieldset disabled={disabled} style={{border:0,padding:0,margin:0,minWidth:0}}>
       <div className="result-head">
         <h3 id="review-heading">
           {groups.length} item{groups.length === 1 ? "" : "s"} found
@@ -278,6 +281,7 @@ export function ReviewBoard({
           {usableGroups.length === 1 ? "" : "s"}
         </button>
       </div>
+      </fieldset>
     </section>
   );
 }

@@ -9,7 +9,7 @@ import {
 } from "@/lib/export";
 import { apiPost } from "@/lib/api-client";
 import { printInventoryLabels } from "@/lib/labelPrint";
-import { listingConditionControl, listingConditionPatch, isCurrentStagedOffer, type StagedAction } from "@/lib/listing-workflow";
+import { listingConditionControl, listingConditionPatch, listingSize, isCurrentStagedOffer, type StagedAction } from "@/lib/listing-workflow";
 import { validateListing } from "@/lib/listingValidation";
 import { formatAiCost } from "@/lib/model-preferences";
 import type {
@@ -45,6 +45,7 @@ function optionalNumber(value: string): number | undefined {
 }
 
 interface ListingsViewProps {
+  navigationLocked?: boolean;
   groups: ItemGroup[];
   aiUsage?: AiUsageSummary;
   photoById: (id: string) => Photo | undefined;
@@ -281,7 +282,7 @@ function BulkEditTable({
                   </td>
                   <td>
                     <input
-                      value={listing.size ?? ""}
+                      value={listingSize(listing)}
                       onChange={(e) => onEdit(group.id, { size: e.target.value })}
                     />
                   </td>
@@ -362,6 +363,7 @@ function BulkEditTable({
 }
 
 export function ListingsView({
+  navigationLocked = false,
   groups,
   aiUsage,
   photoById,
@@ -422,6 +424,7 @@ export function ListingsView({
 
   return (
     <section className="panel" aria-labelledby="listings-heading">
+      <fieldset disabled={navigationLocked} style={{border:0,padding:0,margin:0,minWidth:0}}>
       <div className="result-head">
         <h3 id="listings-heading">Your listings</h3>
         <span className="badge">
@@ -523,7 +526,7 @@ export function ListingsView({
       </div>
 
       <div className="result-actions">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
+        <button type="button" className="btn btn-ghost" onClick={onBack} disabled={navigationLocked || posting || writing > 0}>
           ← Back to items
         </button>
         <button
@@ -561,6 +564,7 @@ export function ListingsView({
           Next phase: post all of these straight to eBay with one click.
         </p>
       )}
+      </fieldset>
     </section>
   );
 }

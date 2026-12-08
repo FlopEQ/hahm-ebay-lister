@@ -22,6 +22,20 @@ const save = (binPrefix:string) => ({action:"save",batchId:"batch-1",workspace:{
 const load = {action:"load",batchId:"batch-1"};
 
 describe("revision-aware workspace client", () => {
+  it("learns revisions from compact save acknowledgements without consuming the caller response",async () => {
+    let revision=1;
+    const send=vi.fn(async (body:{action?:string;[key:string]:unknown})=>{
+      if(body.action === "load") return response({ok:true,batch:record(revision)});
+      if(body.expectedRevision !== revision) return conflict(revision);
+      revision++;
+      return response({ok:true,batch:{id:"batch-1",name:"Batch",revision,photoCount:40,updatedAt:"2026-12-08T00:00:00Z"}});
+    });
+    const client=new WorkspaceClient(send);await client.request(load);
+    const acknowledged=await client.request(save("first"));
+    expect(await acknowledged.json()).toMatchObject({ok:true,batch:{id:"batch-1",revision:2,photoCount:40}});
+    expect((await client.request(save("second"))).status).toBe(200);
+    expect(send.mock.calls.at(-1)?.[0].expectedRevision).toBe(2);
+  });
   it("serializes queued same-tab saves using each successful revision",async () => {
     const backend=server(), client=new WorkspaceClient(backend.send);
     await client.request(load);

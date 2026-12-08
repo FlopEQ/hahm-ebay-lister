@@ -3,6 +3,7 @@ import { uploadMediaImage } from "./media";
 import { MAX_EBAY_PHOTOS } from "../photoSelection";
 import { boundedFetch, withDeadline } from "@/lib/network";
 import { validateAspects } from "./draft";
+import { parseReviewedAspects } from "./reviewed-aspects";
 import { signReview, verifyReview } from "@/lib/ebay/reliability";
 import { withPublishOperation, validatePublishInput, ownsInventory, recordInventory, withSkuLock, recordPendingPublish } from "@/lib/ebay/reliability";
 // eBay publish pipeline, ported from ebay_lister_v2_robust.py.
@@ -26,6 +27,7 @@ import {
   clipAspectValue,
   cleanAspectValue,
   splitAspectValues,
+  prepareAspectValues,
   matchAllowed,
   canonicalizeAspectKeys,
   enforceCardinality,
@@ -400,14 +402,15 @@ function departmentForCategory(catKey: string): string {
 // aspect metadata arrives, enforceCardinality() trims single-value aspects.
 // Placeholder phrases ("See tag in photos") never become aspect values —
 // cleanAspectValue/splitAspectValues drop them at the door.
-function buildAspects(listing: ListingResult, catKey: string): Record<string, string[]> {
+function buildAspects(listing: ListingResult, catKey: string, meta: AspectMeta[] = []): Record<string, string[]> {
   const aspects: Record<string, string[]> = {};
+  const byName = new Map(meta.map(a => [a.name.toLowerCase(), a]));
   const putOne = (k: string, v: string) => {
     const val = cleanAspectValue(v);
     if (val) aspects[k] = [val];
   };
   const putMany = (k: string, v: unknown) => {
-    const vals = splitAspectValues(v);
+    const vals = prepareAspectValues(v, byName.get(k.toLowerCase()));
     if (vals.length) aspects[k] = vals;
   };
 
@@ -437,7 +440,7 @@ function buildAspects(listing: ListingResult, catKey: string): Record<string, st
   // Merge in the model-provided item specifics (skip blanks + section labels).
   for (const [k, v] of Object.entries(listing.item_specifics || {})) {
     if (!k || k.startsWith("---")) continue;
-    const vals = splitAspectValues(v);
+    const vals = prepareAspectValues(v, byName.get(k.toLowerCase()));
     if (vals.length) aspects[k] = vals;
   }
   return aspects;
@@ -964,11 +967,47 @@ export interface StagedOffersPage {
   complete: boolean;
   nextOffset?: number;
   warning?: string;
+  // Inventory SKUs verified in this response; nextOffset addresses inventory records.
   scanned: number;
 }
-const STAGED_PAGE_SIZE = 200;
-const STAGED_MAX_PAGES = 10;
+const STAGED_PAGE_SIZE = 20;
+const STAGED_MAX_SKUS = 80;
+const STAGED_MAX_INVENTORY_PAGES = 4;
+const STAGED_FANOUT = 4;
 const STAGED_BUDGET_MS = 60_000;
+
+function pageTotal(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if ((typeof raw !== "number" && (typeof raw !== "string" || !/^\d+$/.test(raw))) ||
+      !Number.isSafeInteger(Number(raw)) || Number(raw) < 0) throw new Error("Unreadable page total.");
+  return Number(raw);
+}
+
+async function offersForInventorySku(accessToken: string, sku: string): Promise<StagedOffer[]> {
+  const found = new Map<string,StagedOffer>();
+  let offset = 0;
+  // getOffers requires one SKU. Its pagination is independent of inventory pagination.
+  for (let page = 0; page < 4; page++) {
+    const r = await ebayRequest(accessToken,"GET",`${EBAY_INV_BASE}/offer?sku=${encodeURIComponent(sku)}&marketplace_id=${EBAY_MARKETPLACE_ID}&limit=25&offset=${offset}`);
+    if (!r.ok) {
+      if (offset === 0 && (r.status === 404 || errorIds(r).includes(25713))) return [];
+      throw new Error("Could not verify this SKU's offers.");
+    }
+    const rows = r.json?.offers, total = pageTotal(r.json?.total);
+    if (!Array.isArray(rows) || rows.length > 25 || rows.some((row:any) =>
+        !row || typeof row.offerId !== "string" || !row.offerId.trim() || row.sku !== sku ||
+        !["PUBLISHED","UNPUBLISHED"].includes(row.status)))
+      throw new Error("Unreadable offers for an inventory SKU.");
+    for (const row of rows) found.set(row.offerId,offerToStagedOffer(row));
+    offset += rows.length;
+    const more = (total !== undefined && offset < total) ||
+      (typeof r.json?.next === "string" && Boolean(r.json.next.trim())) ||
+      (total === undefined && rows.length === 25);
+    if (!more) return [...found.values()];
+    if (!rows.length) throw new Error("An offer page was empty while more offers were reported.");
+  }
+  throw new Error("Too many offers to verify for this SKU in one request.");
+}
 
 export async function listStagedOffers(accessToken: string, startOffset = 0): Promise<StagedOffersPage> {
   if (!Number.isSafeInteger(startOffset) || startOffset < 0)
@@ -981,45 +1020,57 @@ export async function listStagedOffers(accessToken: string, startOffset = 0): Pr
       offers: [...found.values()].filter(offer => offer.status.toUpperCase() !== "PUBLISHED"),
       complete, scanned, ...(complete ? {} : {nextOffset:offset}), ...(warning ? {warning} : {}),
     });
-    for (let page = 0; page < STAGED_MAX_PAGES; page++) {
+    for (let page = 0; page < STAGED_MAX_INVENTORY_PAGES && scanned < STAGED_MAX_SKUS; page++) {
       if (Date.now() >= deadline - 100)
         return result(false,"Only part of your offers could be checked in this request. Load more to continue.");
       let r: EbayResp;
       try {
-        // Never follow response.next with a bearer token. Only the numeric
-        // offset changes, and every request stays on our fixed eBay endpoint.
-        r = await ebayRequest(accessToken,"GET",`${EBAY_INV_BASE}/offer?marketplace_id=${EBAY_MARKETPLACE_ID}&limit=${STAGED_PAGE_SIZE}&offset=${offset}`);
+        // Enumerate seller inventory, then query the required SKU for each offer.
+        // Never follow response.next with a bearer token on either endpoint.
+        r = await ebayRequest(accessToken,"GET",`${EBAY_INV_BASE}/inventory_item?limit=${STAGED_PAGE_SIZE}&offset=${offset}`);
       } catch {
-        if (page === 0) throw new Error("Could not load staged offers. Check the connection and retry.");
+        if (!scanned) throw new Error("Could not load staged offers. Check the connection and retry.");
         return result(false,"A later page could not be loaded. Results shown are incomplete; load more to retry that page.");
       }
       if (!r.ok) {
-        if (page === 0) throw new Error(publishErrorMessage("Could not load staged offers",r));
+        if (!scanned) throw new Error(publishErrorMessage("Could not load staged offers",r));
         return result(false,"A later page could not be loaded. Results shown are incomplete; load more to retry that page.");
       }
-      const rows = r.json?.offers;
-      const totalRaw = r.json?.total;
-      const total = totalRaw === undefined ? undefined : Number(totalRaw);
+      const rows = r.json?.inventoryItems;
+      let total: number | undefined;
+      try { total = pageTotal(r.json?.total); }
+      catch {
+        if (!scanned) throw new Error("eBay returned unreadable inventory pagination. Retry before continuing.");
+        return result(false,"A later page was unreadable. Results shown are incomplete; load more to retry that page.");
+      }
       if (!Array.isArray(rows) || rows.length > STAGED_PAGE_SIZE ||
-          rows.some((row:any) => !row || typeof row.offerId !== "string" || !row.offerId.trim()) ||
-          (totalRaw !== undefined &&
-            ((typeof totalRaw !== "number" && (typeof totalRaw !== "string" || !/^\d+$/.test(totalRaw))) ||
-              !Number.isSafeInteger(total) || total! < 0))) {
-        if (page === 0) throw new Error("eBay returned an unreadable staged-offer page. Retry before continuing.");
+          rows.some((row:any) => !row || typeof row.sku !== "string" || !row.sku.trim() || row.sku.length > 50)) {
+        if (!scanned) throw new Error("eBay returned an unreadable staged-offer inventory page. Retry before continuing.");
         return result(false,"A later page was unreadable. Results shown are incomplete; load more to retry that page.");
       }
       const nextOffset = offset + rows.length;
       if (!Number.isSafeInteger(nextOffset))
         return result(false,"The next offer page could not be determined safely. Refresh the list before continuing.");
-      for (const row of rows) found.set(row.offerId,offerToStagedOffer(row));
-      scanned += rows.length;
+      for (let index = 0; index < rows.length; index += STAGED_FANOUT) {
+        if (Date.now() >= deadline - 100)
+          return result(false,"Only part of your offers could be checked in this request. Load more to continue.");
+        const batch = rows.slice(index,index + STAGED_FANOUT);
+        const checked = await Promise.allSettled(batch.map((row:any) => offersForInventorySku(accessToken,row.sku)));
+        // Commit only the contiguous successful prefix. A failed SKU and later
+        // concurrent results are retried from this inventory offset, never skipped.
+        for (const item of checked) {
+          if (item.status === "rejected")
+            return result(false,"Some SKU offers could not be verified. Results shown are incomplete; load more to retry the unfinished SKU.");
+          for (const offer of item.value) found.set(offer.offerId,offer);
+          offset++;scanned++;
+        }
+      }
       const more = (total !== undefined && nextOffset < total) ||
         (typeof r.json?.next === "string" && Boolean(r.json.next.trim())) ||
         (total === undefined && rows.length === STAGED_PAGE_SIZE);
       if (!more) return result(true);
       if (!rows.length)
         return result(false,"eBay returned an empty page while reporting more offers. Results are incomplete; load more to retry.");
-      offset = nextOffset;
     }
     return result(false,"More offers remain to be checked. Load more to continue.");
   });
@@ -1216,7 +1267,7 @@ export async function prepareListing(accessToken: string, raw: ListingResult, im
     categoryAspects(catId, true), acceptedConditionIds(catId, accessToken, true),
   ]);
   if (!meta.length || !accepted.size) throw new Error("eBay category requirements are unavailable. Retry later.");
-  const aspects = buildAspects(listing, String(listing.category || "other"));
+  const aspects = buildAspects(listing, String(listing.category || "other"), meta);
   canonicalizeAspectKeys(aspects, meta);
   // Prepare formatting for review, without inventing missing facts.
   for (const a of meta) {
@@ -1278,8 +1329,7 @@ async function publishReviewedListing(accessToken: string, setup: AccountSetup, 
   const condition = listing.ebay_condition;
   if (![...accepted].some(id => CONDITION_ID_ENUM[id] === condition))
     throw new Error("Choose a condition supported by this category.");
-  const aspects = Object.fromEntries(Object.entries(listing.item_specifics || {}).filter(([,v]) => v.trim())
-    .map(([k,v]) => [k, v.split(" | ").map(v => v.trim())]));
+  const aspects = parseReviewedAspects(listing.item_specifics);
   const issues = validateAspects(aspects, meta);
   if (issues.length) throw new Error(issues.join("; "));
   const selected = {

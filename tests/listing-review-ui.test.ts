@@ -10,6 +10,7 @@ import * as photoSelection from "@/lib/photoSelection";
 import * as listingShape from "@/lib/listing-shape";
 import * as modelPreferences from "@/lib/model-preferences";
 import * as bookCategory from "@/lib/book-category";
+import * as listingWorkflow from "@/lib/listing-workflow";
 import type { EbayPolicyOptions, ItemGroup } from "@/lib/types";
 
 // Next keeps JSX intact for its own compiler. Compile this component locally
@@ -23,6 +24,7 @@ const modules: Record<string, unknown> = {
   "@/lib/labelPrint": labelPrint, "@/lib/photoSelection": photoSelection,
   "@/lib/model-preferences": modelPreferences, "@/lib/listing-shape": listingShape,
   "@/lib/book-category": bookCategory,
+  "@/lib/listing-workflow": listingWorkflow,
 };
 const componentModule = { exports: {} as typeof import("@/app/ListingCard") };
 new Function("require", "module", "exports", "React", compiled)(
@@ -67,6 +69,11 @@ function element(html: string, tag: string, id: string): string {
 }
 
 describe("prepared listing review", () => {
+  it("shows the actual Size specific when an older main field disagrees",()=>{
+    const group=preparedGroup();group.listing!.category="mens_top";group.listing!.size="M";
+    group.listing!.item_specifics!.Size="L";
+    expect(render(group).match(/<input[^>]*id="size-review-item"[^>]*>/)?.[0]).toContain('value="L"');
+  });
   it("offers an explicit standard-Books category repair for an unprepared US book",()=>{
     const group=preparedGroup();group.ebayPreparation=undefined;group.listing!.category_id="29223";
     const policies:EbayPolicyOptions={marketplaceId:"EBAY_US",fulfillmentPolicies:[],paymentPolicies:[],returnPolicies:[],defaults:{fulfillmentPolicyId:"",paymentPolicyId:"",returnPolicyId:""}};

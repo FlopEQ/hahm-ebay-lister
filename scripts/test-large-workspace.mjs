@@ -174,8 +174,11 @@ try {
   assert.equal(saved.data.batch.revision,2);
   assertApiHeaders(denied.response);
   assertApiHeaders(saved.response);
-  assert.equal(snapshot(saved.data.batch.workspace),expected,"Save response must preserve every photo, group and receipt byte");
+  assert.equal(saved.data.batch.workspace,undefined,"A save acknowledgement must not echo the photo workspace");
+  const saveResponseBytes=Buffer.byteLength(JSON.stringify(saved.data));
+  assert.ok(saveResponseBytes < 4096,"A save acknowledgement for this batch must remain compact");
   const file=path.join(dataDirectory,"batches",id+".json");
+  assert.equal(snapshot(JSON.parse(await readFile(file,"utf8")).workspace),expected,"Saved storage must preserve every photo, group and receipt byte");
   const diskBefore=hash(await readFile(file,"utf8"));
 
   const conflict=await request(requestBody);
@@ -198,7 +201,7 @@ try {
   assert.equal(restarted.response.status,200);assert.equal(restarted.data.batch.revision,2);
   assert.equal(snapshot(restarted.data.batch.workspace),expected,"Server restart must preserve the entire batch");
   assert.ok(!/Request body exceeded/i.test(logs),"Production server must not emit middleware body-truncation warnings");
-  result={passed:true,payloadBytes,mebibytes:Number((payloadBytes/MiB).toFixed(2)),photos:workspace.photos.length,
+  result={passed:true,payloadBytes,saveResponseBytes,mebibytes:Number((payloadBytes/MiB).toFixed(2)),photos:workspace.photos.length,
     revision:restarted.data.batch.revision,checks:["unauthorized large request rejected without writes","slow arriving body does not lock storage","save/reload byte integrity","stale revision protection","malformed JSON protection","incomplete workspace cannot erase saved data","restart durability","HTML CSP nonces","static security headers","no middleware truncation warnings"],
     workspaceHash:expected,scratch};
 } finally {

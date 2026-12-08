@@ -379,13 +379,15 @@ async function recoverIndex(): Promise<BatchIndex> {
     if (!record) throw new Error("A batch disappeared during recovery. Retry after checking storage.");
     records.push(record);
   }
-  let last = await skuHighWater() || "";
+  const persistedSku = await skuHighWater();
+  let last = persistedSku || "", watermarkKnown = persistedSku !== null;
   let pending: {version:number;lastCustomSkuNumber:string;operation?:string;batchId?:string} | undefined;
   try {
     pending=JSON.parse(await readFile(PENDING_FILE,"utf8"));
     if (pending?.version !== 1 || typeof pending.lastCustomSkuNumber !== "string" ||
         (pending.lastCustomSkuNumber && !/^\d+$/.test(pending.lastCustomSkuNumber))) throw new Error("The interrupted save marker cannot be read safely. Restore storage from backup.");
     last=maxNumericSku(last,pending.lastCustomSkuNumber);
+    watermarkKnown=true;
   } catch (error) { if (!isMissing(error)) throw error; }
   for (const record of records) last = maxNumericSku(last,lastNumericSkuInWorkspace(record.workspace));
   // Keep the historical high-water mark, even if its highest-SKU batch was deleted.
@@ -394,16 +396,27 @@ async function recoverIndex(): Promise<BatchIndex> {
     try {
       const text=await readFile(file,"utf8");
       if (file===INDEX_BACKUP_FILE) backupPresent=true;
-      const previous = JSON.parse(text);
-      if (file===INDEX_FILE && previous?.version===1 && Array.isArray(previous.batches) &&
-          previous.batches.every((b:SavedBatchMeta) => typeof b?.id === "string"))
-        indexedIds=previous.batches.map((b:SavedBatchMeta) => b.id);
-      last = maxNumericSku(last, numericSkuValue(previous.lastCustomSkuNumber || ""));
+      const previous: unknown = JSON.parse(text);
+      // Invalid metadata is evidence to retain for diagnosis, not an object
+      // we can dereference or trust for historical SKU allocation.
+      if (previous && typeof previous === "object" && !Array.isArray(previous)) {
+        const candidate=previous as Partial<BatchIndex>;
+        if (candidate.version === 1 && Array.isArray(candidate.batches) &&
+            candidate.batches.every(b => b && typeof b.id === "string" && BATCH_ID.test(b.id)) &&
+            (candidate.lastCustomSkuNumber === undefined ||
+              typeof candidate.lastCustomSkuNumber === "string" && /^\d*$/.test(candidate.lastCustomSkuNumber))) {
+          if (file===INDEX_FILE) indexedIds=candidate.batches.map(b=>b.id);
+          last=maxNumericSku(last,candidate.lastCustomSkuNumber);
+          watermarkKnown=true;
+        }
+      }
     } catch (error) {
       if (file===INDEX_FILE && isMissing(error)) indexMissing=true;
       if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
     }
   }
+  if (!watermarkKnown)
+    throw new Error("The historical SKU counter cannot be recovered safely. Restore sku-state.json or an intact batch index backup before continuing.");
   if (!records.length) {
     const emptyInitialWrite = pending?.operation === "write" && indexMissing && !backupPresent;
     const completedFinalDelete = pending?.operation === "delete" && BATCH_ID.test(pending.batchId || "") &&
@@ -508,7 +521,10 @@ async function workspaceRequest(body: WorkspaceRequestBody) {
       if (!index.batches.some(b => b.id === batchId)) return NextResponse.json({ok:false,error:"Batch not found."},{status:404});
       const record = await saveWorkspaceToBatch(batchId, body.workspace, body.name, body.expectedRevision);
       const nextIndex = await readIndex();
-      return NextResponse.json({ ok: true, batch: record, batches: nextIndex.batches, activeBatchId: record.id });
+      // Autosaves need a revision acknowledgement, not another copy of every
+      // photo. Full snapshots remain available through load/create/duplicate.
+      const metadata=metaFromWorkspace(record.id,record.name,record.workspace,record);
+      return NextResponse.json({ ok: true, batch: metadata, batches: nextIndex.batches, activeBatchId: record.id });
     }
 
     const record = await readBatch(batchId);
